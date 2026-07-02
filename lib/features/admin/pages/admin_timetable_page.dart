@@ -1238,6 +1238,24 @@ class _EmptySlotCell extends StatelessWidget {
                       fontSize: 12,
                     ),
                   ),
+                  // Only Friday needs this — its time is custom and can
+                  // differ from the shared header row above (which always
+                  // reflects the main Mon-Thu profile). Every other day's
+                  // time already matches that header, so showing it again
+                  // here would just be redundant.
+                  if (!isHovering && day == 'Friday' && startTime.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        '$startTime - $endTime',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.45),
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

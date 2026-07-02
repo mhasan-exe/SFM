@@ -19,6 +19,36 @@ class AdminTimeProfilePage extends StatefulWidget {
 
 class _AdminTimeProfilePageState extends State<AdminTimeProfilePage> {
   final _service = TimetableService();
+  bool _resyncing = false;
+
+  Future<void> _resyncAll() async {
+    setState(() => _resyncing = true);
+    try {
+      final result = await _service.resyncAllClassSchedules();
+      if (!mounted) return;
+      if (result.failed.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Resynced ${result.succeeded} class timetable(s).')),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Resynced ${result.succeeded} class(es). ${result.failed.length} failed: '
+              '${result.failed.map((f) => f.className).join(', ')}',
+            ),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Resync failed: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _resyncing = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -27,6 +57,21 @@ class _AdminTimeProfilePageState extends State<AdminTimeProfilePage> {
         backgroundColor: Colors.transparent,
         appBar: AppBar(
           title: const Text('Time Profiles'),
+          actions: [
+            IconButton(
+              tooltip: 'Resync all class timetables — creates any newly-needed '
+                  'slots (e.g. after editing periods or Friday hours) across '
+                  'every class at once.',
+              icon: _resyncing
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync),
+              onPressed: _resyncing ? null : _resyncAll,
+            ),
+          ],
         ),
         floatingActionButton: FloatingActionButton.extended(
           onPressed: () => _openEditor(null),

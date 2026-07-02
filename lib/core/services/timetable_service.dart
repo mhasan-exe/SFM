@@ -170,6 +170,37 @@ class TimetableService {
     return ClassModel.fromMap({...doc.data()!, 'id': doc.id});
   }
 
+  Future<List<ClassModel>> getAllClasses() async {
+    final snap = await _classes.get();
+    return snap.docs
+        .map((d) => ClassModel.fromMap({...d.data(), 'id': d.id}))
+        .toList();
+  }
+
+  /// Runs [ensureWeeklyScaffold] for every class in one go — the "Resync
+  /// all timetables" action on the Time Profiles page. Use this after
+  /// editing a profile's periods/Friday hours so every class using it (and
+  /// every other class, since this covers all of them) picks up newly
+  /// needed slots, instead of opening each class's timetable page one at a
+  /// time and pressing "Generate Weekly". A single class's failure (e.g.
+  /// its time profile was deleted) doesn't stop the others — failures are
+  /// collected and returned instead of thrown.
+  Future<({int succeeded, List<({String className, String error})> failed})>
+      resyncAllClassSchedules() async {
+    final classes = await getAllClasses();
+    var succeeded = 0;
+    final failed = <({String className, String error})>[];
+    for (final cls in classes) {
+      try {
+        await ensureWeeklyScaffold(cls.id);
+        succeeded++;
+      } catch (e) {
+        failed.add((className: cls.className, error: e.toString()));
+      }
+    }
+    return (succeeded: succeeded, failed: failed);
+  }
+
   Future<TimeProfileModel?> getTimeProfile(String timeProfileId) async {
     if (timeProfileId.isEmpty) return null;
     final doc =
@@ -1467,14 +1498,10 @@ class TimetableService {
 
   /// Overwrites an existing time profile's name/periods in place. Existing
   /// timetable slots already scaffolded against the old periods are left
-  /// untouched — call [ensureWeeklyScaffold] per class afterwards (or use
-  /// the "Resync" action) if classes using this profile should pick up the
-  /// new timings/period count.
-  /// Overwrites an existing time profile's name/periods in place. Existing
-  /// timetable slots already scaffolded against the old periods are left
-  /// untouched — call [ensureWeeklyScaffold] per class afterwards (or use
-  /// the "Resync" action) if classes using this profile should pick up the
-  /// new timings/period count.
+  /// untouched — call [ensureWeeklyScaffold] per class afterwards (or have
+  /// the admin press "Generate Weekly" on that class's timetable page,
+  /// which calls it internally) if classes using this profile should pick
+  /// up the new timings/period count.
   ///
   /// [fridayPeriods] is optional: pass null to leave whatever Friday
   /// override currently exists untouched, an empty list to clear a
