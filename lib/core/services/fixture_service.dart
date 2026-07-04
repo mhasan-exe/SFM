@@ -481,6 +481,7 @@ class FixtureService {
     required String teacherId,
     required String teacherName,
     required String actionLabel,
+    bool bypassRestrictions = false,
   }) async {
     final fixtureRef = _fixtures.doc(fixtureId);
     final userRef = _userRef(teacherId);
@@ -498,7 +499,9 @@ class FixtureService {
       if (!fixtureDoc.exists) throw Exception('Fixture not found.');
       final fixture = fixtureDoc.data()!;
       final expiresAt = (fixture['expiresAt'] as Timestamp?)?.toDate();
-      if (expiresAt != null && DateTime.now().isBefore(expiresAt)) {
+      if (!bypassRestrictions &&
+          expiresAt != null &&
+          DateTime.now().isBefore(expiresAt)) {
         throw Exception('Can only assign fixtures after the claim window closes.');
       }
 
@@ -513,7 +516,8 @@ class FixtureService {
       final projectedFixtureUnits =
           alreadyCountsForThisFixture ? liveFixtureUnits : liveFixtureUnits + 1;
 
-      if (defaultUnits + projectedFixtureUnits > maxUnits) {
+      if (!bypassRestrictions &&
+          defaultUnits + projectedFixtureUnits > maxUnits) {
         throw Exception("Assigning this fixture would exceed the teacher's $maxUnits-unit limit.");
       }
 
@@ -587,6 +591,7 @@ class FixtureService {
       teacherId: teacherId,
       teacherName: teacherName,
       actionLabel: 'assigned_by_admin',
+      bypassRestrictions: true,
     );
   }
 
