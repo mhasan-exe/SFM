@@ -552,9 +552,24 @@ class _TeacherCard extends StatelessWidget {
 }
 
 /// CircleAvatar with a remote image crashes the whole render tree if the
-/// image fails to load (e.g. Google's profile photo CDN rate-limiting with
-/// a 429) — `backgroundImage` has no built-in fallback. This widget catches
-/// that and falls back to a plain person icon instead.
+/// image fails to load — `backgroundImage` has no built-in fallback. This
+/// widget catches that and falls back to a plain person icon instead.
+///
+/// Root cause of the "missing CORS header" console errors: `photoUrl` is
+/// always Google's raw Sign-In photo URL (`user.photoURL` — see
+/// UserService._createUserIfNotExistsWithRetry), i.e. a bare
+/// `lh3.googleusercontent.com/a/...` link with no size suffix. Flutter
+/// Web's CanvasKit renderer loads images via a real cross-origin `fetch()`
+/// (not an `<img>` tag), and Google's CDN does NOT reliably attach
+/// `Access-Control-Allow-Origin` to that bare, unsized URL — only to the
+/// sized/cropped variant (`=sNN-c`). That's a property of Google's CDN,
+/// not something any Dart/Flutter code can add a missing header to; the
+/// browser is correctly refusing a response Google itself didn't mark as
+/// shareable. [_corsSafeUrl] below rewrites the URL to the sized form,
+/// which is the documented fix for this exact class of failure. On top of
+/// that, an occasional 429 (Google rate-limiting hotlinked photos) is
+/// transient, so one automatic retry after a short delay is attempted
+/// before giving up and showing the fallback icon for good.
 class _SafeAvatar extends StatefulWidget {
   final String? photoUrl;
   final double radius;
@@ -567,26 +582,56 @@ class _SafeAvatar extends StatefulWidget {
 
 class _SafeAvatarState extends State<_SafeAvatar> {
   bool _failed = false;
+  int _attempt = 0;
+
+  static const _maxAttempts = 2;
+
+  String? _corsSafeUrl(String? url) {
+    if (url == null || url.isEmpty) return url;
+    final isGooglePhoto = url.contains('googleusercontent.com');
+    if (!isGooglePhoto) return url;
+    // Already has a size directive (e.g. "=s96-c" or "=s96")? Leave it alone.
+    if (RegExp(r'=s\d').hasMatch(url)) return url;
+    final sizePx = (widget.radius * 2).clamp(64, 512).round();
+    return '$url=s$sizePx-c';
+  }
 
   @override
   void didUpdateWidget(_SafeAvatar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.photoUrl != widget.photoUrl) {
-      _failed = false;
+      setState(() {
+        _failed = false;
+        _attempt = 0;
+      });
+    }
+  }
+
+  void _handleError() {
+    if (!mounted) return;
+    if (_attempt < _maxAttempts) {
+      // Brief backoff before the one retry — long enough to ride out a
+      // transient rate-limit response without making the avatar visibly
+      // flicker in and out.
+      Future.delayed(Duration(milliseconds: 600 * (_attempt + 1)), () {
+        if (mounted) setState(() => _attempt++);
+      });
+    } else {
+      setState(() => _failed = true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final showImage = !_failed && widget.photoUrl != null && widget.photoUrl!.isNotEmpty;
+    final safeUrl = _corsSafeUrl(widget.photoUrl);
+    final showImage = !_failed && safeUrl != null && safeUrl.isNotEmpty;
     return CircleAvatar(
       radius: widget.radius,
-      backgroundImage: showImage ? NetworkImage(widget.photoUrl!) : null,
-      onBackgroundImageError: showImage
-          ? (_, __) {
-              if (mounted) setState(() => _failed = true);
-            }
-          : null,
+      // Keying on the attempt count forces Flutter to construct a brand new
+      // NetworkImage (and therefore issue a fresh network request) on
+      // retry, instead of reusing the same failed image in its cache.
+      backgroundImage: showImage ? NetworkImage('$safeUrl#retry-$_attempt') : null,
+      onBackgroundImageError: showImage ? (_, __) => _handleError() : null,
       child: showImage ? null : const Icon(Icons.person),
     );
   }

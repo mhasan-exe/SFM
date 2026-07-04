@@ -481,7 +481,6 @@ class FixtureService {
     required String teacherId,
     required String teacherName,
     required String actionLabel,
-    bool bypassRestrictions = false,
   }) async {
     final fixtureRef = _fixtures.doc(fixtureId);
     final userRef = _userRef(teacherId);
@@ -490,6 +489,18 @@ class FixtureService {
     if (!userDoc.exists) throw Exception('Teacher not found.');
     final defaultUnits = await _livePermanentUnits(teacherId);
     final maxUnits = await _adminConfig.getMaxUnitsPerTeacher();
+    // The "wait for the claim window to close" rule only exists to protect
+    // the self-claim marketplace — it stops an admin from grabbing a
+    // fixture out from under a teacher who still has time left to claim it
+    // themselves. With the marketplace currently closed (see
+    // AdminConfigService.getAllowFixtureMarketplace), nobody can self-claim
+    // anything, so that protection has no one left to protect and was
+    // instead just an unconditional wall: every "available" fixture is
+    // still within its freshly-created claim window, so admin assignment
+    // failed with "Can only assign fixtures after the claim window closes"
+    // every single time, regardless of urgency. Gate the rule on the
+    // marketplace actually being live.
+    final marketplaceEnabled = await _adminConfig.getAllowFixtureMarketplace();
 
     String? previousHolder;
     Map<String, dynamic>? committedFixture;
@@ -499,7 +510,8 @@ class FixtureService {
       if (!fixtureDoc.exists) throw Exception('Fixture not found.');
       final fixture = fixtureDoc.data()!;
       final expiresAt = (fixture['expiresAt'] as Timestamp?)?.toDate();
-      if (!bypassRestrictions &&
+      if (marketplaceEnabled &&
+          actionLabel != 'auto_assigned' &&
           expiresAt != null &&
           DateTime.now().isBefore(expiresAt)) {
         throw Exception('Can only assign fixtures after the claim window closes.');
@@ -516,8 +528,7 @@ class FixtureService {
       final projectedFixtureUnits =
           alreadyCountsForThisFixture ? liveFixtureUnits : liveFixtureUnits + 1;
 
-      if (!bypassRestrictions &&
-          defaultUnits + projectedFixtureUnits > maxUnits) {
+      if (defaultUnits + projectedFixtureUnits > maxUnits) {
         throw Exception("Assigning this fixture would exceed the teacher's $maxUnits-unit limit.");
       }
 
@@ -545,33 +556,46 @@ class FixtureService {
     if (committedFixture == null) return;
     final fixture = committedFixture!;
 
-    await _mergeFixtureAssignedException(
-      sourceSlotId: fixture['sourceDailySlotId'] as String?,
-      date: fixture['date'] as String?,
-      fixtureId: fixtureId,
-      teacherId: teacherId,
-      teacherName: teacherName,
-    );
+    // Everything below here is a secondary side effect of an assignment
+    // that has ALREADY committed (the transaction above is done). None of
+    // it should ever be able to make this call throw and surface as
+    // "assignment failed" to the admin — that used to happen any time one
+    // of these three writes hit a transient error (a rules hiccup, a
+    // missing/invalid FCM token, etc.), even though the fixture itself was
+    // already correctly assigned. Each is now independently best-effort.
+    try {
+      await _mergeFixtureAssignedException(
+        sourceSlotId: fixture['sourceDailySlotId'] as String?,
+        date: fixture['date'] as String?,
+        fixtureId: fixtureId,
+        teacherId: teacherId,
+        teacherName: teacherName,
+      );
+    } catch (_) {}
 
-    await _fixtureRequests.add({
-      'fixtureId': fixtureId,
-      'teacherId': teacherId,
-      'teacherName': teacherName,
-      'action': actionLabel,
-      'status': 'active',
-      'createdAt': FieldValue.serverTimestamp(),
-    });
+    try {
+      await _fixtureRequests.add({
+        'fixtureId': fixtureId,
+        'teacherId': teacherId,
+        'teacherName': teacherName,
+        'action': actionLabel,
+        'status': 'active',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
 
-    final className = fixture['className'] ?? 'a class';
-    final day = fixture['day'] ?? '';
-    final unit = fixture['unit'];
-    await NotificationService().notifyTeacher(
-      teacherId: teacherId,
-      title: 'Cover assigned',
-      body: 'An admin assigned you to cover $className (unit $unit) on $day.',
-      type: NotificationType.fixtureAssigned,
-      data: {'fixtureId': fixtureId},
-    );
+    try {
+      final className = fixture['className'] ?? 'a class';
+      final day = fixture['day'] ?? '';
+      final unit = fixture['unit'];
+      await NotificationService().notifyTeacher(
+        teacherId: teacherId,
+        title: 'Cover assigned',
+        body: 'An admin assigned you to cover $className (unit $unit) on $day.',
+        type: NotificationType.fixtureAssigned,
+        data: {'fixtureId': fixtureId},
+      );
+    } catch (_) {}
   }
 
   // Admin can assign fixtures 1 hour before or when expired. Runs the
@@ -591,7 +615,6 @@ class FixtureService {
       teacherId: teacherId,
       teacherName: teacherName,
       actionLabel: 'assigned_by_admin',
-      bypassRestrictions: true,
     );
   }
 
