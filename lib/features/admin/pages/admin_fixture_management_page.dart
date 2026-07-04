@@ -20,9 +20,19 @@ class AdminFixtureManagementPage extends StatefulWidget {
 }
 
 class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage> {
+  static const int _pageSize = 10;
+
   final FixtureService fixtureService = FixtureService();
   int _selectedTab = 0;
+  int _page = 0;
   Timer? _escalationTimer;
+
+  void _selectTab(int index) {
+    setState(() {
+      _selectedTab = index;
+      _page = 0; // reset paging whenever the admin switches tabs
+    });
+  }
 
   @override
   void initState() {
@@ -60,137 +70,255 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
   }
 
   Future<void> _assignFixture(Map<String, dynamic> fixture) async {
-    final teachersSnapshot = await FirebaseFirestore.instance
-        .collection('users')
-        .where('role', isEqualTo: 'teacher')
-        .get();
-
-    if (!mounted) return;
-
-    final maxUnits = await AdminConfigService().getMaxUnitsPerTeacher();
-    final fixtureModel = FixtureModel.fromMap(
-      fixture['id'].toString(),
-      Map<String, dynamic>.from(fixture),
+    // Show a spinner immediately — gathering teachers + recommendations +
+    // live unit counts is 3 network round trips, and firing the dialog only
+    // once all three come back (with no feedback in between) made the
+    // "Assign Teacher" button feel unresponsive/broken on a slow connection.
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
     );
-    final recommended = await fixtureService.getRecommendedTeachers(fixtureModel, limit: 5);
-    final recommendedIds = recommended.map((r) => r['teacherId'] as String).toSet();
-    // One bulk query for every teacher's REAL permanent unit count — see
-    // UserService.getLivePermanentUnitsForAllTeachers for why this can't
-    // just be read off each teacher's `defaultUnits` field.
-    final livePermanentUnits = await UserService().getLivePermanentUnitsForAllTeachers();
+
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> teachers;
+    int maxUnits;
+    Set<String> recommendedIds;
+    Map<String, int> livePermanentUnits;
+    FixtureModel fixtureModel;
+
+    try {
+      final teachersSnapshot = await FirebaseFirestore.instance
+          .collection('users')
+          .where('role', isEqualTo: 'teacher')
+          .get();
+
+      maxUnits = await AdminConfigService().getMaxUnitsPerTeacher();
+      fixtureModel = FixtureModel.fromMap(
+        fixture['id'].toString(),
+        Map<String, dynamic>.from(fixture),
+      );
+      final recommended = await fixtureService.getRecommendedTeachers(fixtureModel, limit: 5);
+      recommendedIds = recommended.map((r) => r['teacherId'] as String).toSet();
+      // One bulk query for every teacher's REAL permanent unit count — see
+      // UserService.getLivePermanentUnitsForAllTeachers for why this can't
+      // just be read off each teacher's `defaultUnits` field.
+      livePermanentUnits = await UserService().getLivePermanentUnitsForAllTeachers();
+      teachers = [...teachersSnapshot.docs];
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.of(context, rootNavigator: true).pop(); // close the spinner
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Couldn\'t load teachers: $e')),
+      );
+      return;
+    }
 
     if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop(); // close the spinner
 
-    final teachers = [...teachersSnapshot.docs];
     // Recommended teachers float to the top so the admin sees the best fit
     // first instead of an alphabetical/unsorted dump.
     teachers.sort((a, b) {
       final aRec = recommendedIds.contains(a.id);
       final bRec = recommendedIds.contains(b.id);
-      if (aRec == bRec) return 0;
-      return aRec ? -1 : 1;
+      if (aRec != bRec) return aRec ? -1 : 1;
+      final aName = (a.data()['name']?.toString() ?? '');
+      final bName = (b.data()['name']?.toString() ?? '');
+      return aName.toLowerCase().compareTo(bName.toLowerCase());
     });
-    String? selectedTeacherId;
 
+    final existingClaimId = fixture['claimedBy']?.toString();
+    final existingClaimName = fixture['claimedByName']?.toString();
+
+    String? selectedTeacherId = existingClaimId != null && existingClaimId.isNotEmpty
+        ? existingClaimId
+        : null;
+    String searchText = '';
+    bool submitting = false;
+
+    if (!mounted) return;
     await showDialog<void>(
       context: context,
+      barrierDismissible: !submitting,
       builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Assign Fixture'),
-          content: StatefulBuilder(
-            builder: (context, setDialogState) {
-              final teacherWidgets = teachers.map<Widget>((doc) {
-                final teacher = doc.data();
-                final units = _teacherUnits(teacher, livePermanentUnits);
-                final isDisabled = units >= maxUnits;
-                final isRecommended = recommendedIds.contains(doc.id);
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final visibleTeachers = searchText.isEmpty
+                ? teachers
+                : teachers.where((doc) {
+                    final name = (doc.data()['name']?.toString() ?? '').toLowerCase();
+                    final email = (doc.data()['email']?.toString() ?? '').toLowerCase();
+                    return name.contains(searchText) || email.contains(searchText);
+                  }).toList();
 
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: RadioListTile<String>(
-                    contentPadding: EdgeInsets.zero,
-                    value: doc.id,
-                    groupValue: selectedTeacherId,
-                    onChanged: isDisabled
-                        ? null
-                        : (value) {
-                            setDialogState(() {
-                              selectedTeacherId = value;
-                            });
-                          },
-                    title: Row(
-                      children: [
-                        Flexible(child: Text(teacher['name']?.toString() ?? 'Unknown')),
-                        if (isRecommended) ...[
-                          const SizedBox(width: 6),
-                          const Icon(Icons.auto_awesome, size: 14, color: Colors.greenAccent),
-                        ],
-                      ],
-                    ),
-                    subtitle: Text(
-                      isRecommended ? '$units/$maxUnits units · Recommended' : '$units/$maxUnits units',
-                    ),
-                    dense: true,
-                    controlAffinity: ListTileControlAffinity.leading,
-                  ),
-                );
-              }).toList();
-
-              return SingleChildScrollView(
+            return AlertDialog(
+              title: const Text('Assign Fixture'),
+              content: SizedBox(
+                width: 420,
+                // Constrained height + its own scroll view: an unconstrained
+                // column of teacher tiles plus a search field could overflow
+                // the dialog on a school with a large staff list.
+                height: MediaQuery.of(context).size.height * 0.55,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (existingClaimId != null && existingClaimId.isNotEmpty) ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          'Already claimed by ${existingClaimName ?? 'a teacher'}. '
+                          'Assigning someone else will override that claim.',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    TextField(
+                      autofocus: false,
+                      decoration: InputDecoration(
+                        hintText: 'Search teachers…',
+                        prefixIcon: const Icon(Icons.search, size: 20),
+                        isDense: true,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onChanged: (v) => setDialogState(() => searchText = v.trim().toLowerCase()),
+                    ),
+                    const SizedBox(height: 12),
                     const Text(
                       'Select a teacher to assign:',
                       style: TextStyle(fontWeight: FontWeight.w600),
                     ),
-                    const SizedBox(height: 12),
-                    ...teacherWidgets,
+                    const SizedBox(height: 4),
+                    Expanded(
+                      child: visibleTeachers.isEmpty
+                          ? const Center(child: Text('No teachers match your search'))
+                          : ListView.builder(
+                              itemCount: visibleTeachers.length,
+                              itemBuilder: (context, i) {
+                                final doc = visibleTeachers[i];
+                                final teacher = doc.data();
+                                final units = _teacherUnits(teacher, livePermanentUnits);
+                                final isDisabled = units >= maxUnits;
+                                final isRecommended = recommendedIds.contains(doc.id);
+                                final isCurrentClaimant = doc.id == existingClaimId;
+
+                                return RadioListTile<String>(
+                                  contentPadding: EdgeInsets.zero,
+                                  value: doc.id,
+                                  groupValue: selectedTeacherId,
+                                  onChanged: isDisabled
+                                      ? null
+                                      : (value) => setDialogState(() => selectedTeacherId = value),
+                                  title: Row(
+                                    children: [
+                                      Flexible(child: Text(teacher['name']?.toString() ?? 'Unknown')),
+                                      if (isRecommended) ...[
+                                        const SizedBox(width: 6),
+                                        const Icon(Icons.auto_awesome, size: 14, color: Colors.greenAccent),
+                                      ],
+                                      if (isCurrentClaimant) ...[
+                                        const SizedBox(width: 6),
+                                        const Icon(Icons.flag, size: 14, color: Colors.orangeAccent),
+                                      ],
+                                    ],
+                                  ),
+                                  subtitle: Text(
+                                    [
+                                      '$units/$maxUnits units',
+                                      if (isRecommended) 'Recommended',
+                                      if (isCurrentClaimant) 'Claimed this',
+                                      if (isDisabled) 'At quota',
+                                    ].join(' · '),
+                                  ),
+                                  dense: true,
+                                  controlAffinity: ListTileControlAffinity.leading,
+                                );
+                              },
+                            ),
+                    ),
                   ],
                 ),
-              );
-            },
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: selectedTeacherId == null
-                  ? null
-                  : () async {
-                      try {
-                        final selectedTeacher = teachers.firstWhere(
-                          (t) => t.id == selectedTeacherId,
-                        );
-                        final teacherData = selectedTeacher.data();
+              ),
+              actions: [
+                TextButton(
+                  onPressed: submitting ? null : () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: (selectedTeacherId == null || submitting)
+                      ? null
+                      : () async {
+                          final targetId = selectedTeacherId!;
+                          final overridingClaim = existingClaimId != null &&
+                              existingClaimId.isNotEmpty &&
+                              targetId != existingClaimId;
 
-                        await fixtureService.assignFixture(
-                          fixtureId: fixture['id'].toString(),
-                          teacherId: selectedTeacherId!,
-                          teacherName:
-                              teacherData['name']?.toString() ?? 'Unknown',
-                        );
+                          if (overridingClaim) {
+                            final confirmed = await showDialog<bool>(
+                                  context: dialogContext,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('Override existing claim?'),
+                                    content: Text(
+                                      '${existingClaimName ?? 'A teacher'} already claimed this fixture. '
+                                      'Assigning it to someone else will remove their claim.',
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.of(ctx).pop(false),
+                                        child: const Text('Cancel'),
+                                      ),
+                                      ElevatedButton(
+                                        style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+                                        onPressed: () => Navigator.of(ctx).pop(true),
+                                        child: const Text('Override'),
+                                      ),
+                                    ],
+                                  ),
+                                ) ??
+                                false;
+                            if (!confirmed) return;
+                          }
 
-                        if (!mounted) return;
-                        Navigator.of(dialogContext).pop();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Fixture assigned successfully'),
-                          ),
-                        );
-                      } catch (e) {
-                        if (!mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Error: $e')),
-                        );
-                      }
-                    },
-              child: const Text('Assign'),
-            ),
-          ],
+                          setDialogState(() => submitting = true);
+                          try {
+                            final selectedTeacher = teachers.firstWhere((t) => t.id == targetId);
+                            final teacherData = selectedTeacher.data();
+
+                            await fixtureService.assignFixture(
+                              fixtureId: fixture['id'].toString(),
+                              teacherId: targetId,
+                              teacherName: teacherData['name']?.toString() ?? 'Unknown',
+                            );
+
+                            if (!mounted) return;
+                            Navigator.of(dialogContext).pop();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Fixture assigned successfully')),
+                            );
+                          } catch (e) {
+                            setDialogState(() => submitting = false);
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Error: $e')),
+                            );
+                          }
+                        },
+                  child: submitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Text('Assign'),
+                ),
+              ],
+            );
+          },
         );
       },
     );
@@ -453,7 +581,7 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
         );
 
         final tab = GestureDetector(
-          onTap: () => setState(() => _selectedTab = index),
+          onTap: () => _selectTab(index),
           child: Container(
             padding: compact
                 ? const EdgeInsets.symmetric(vertical: 10, horizontal: 12)
@@ -490,7 +618,7 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
     final selected = _selectedTab == index;
 
     final tab = GestureDetector(
-      onTap: () => setState(() => _selectedTab = index),
+      onTap: () => _selectTab(index),
       child: Container(
         padding: compact
             ? const EdgeInsets.symmetric(vertical: 10, horizontal: 12)
@@ -547,13 +675,18 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
           );
         }
 
+        final paged = _paginate(fixtures);
+
         return Column(
-          children: fixtures.map((f) {
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: _buildFixtureCard(f.toMap()..['id'] = f.id, 'available'),
-            );
-          }).toList(),
+          children: [
+            ...paged.items.map((f) {
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _buildFixtureCard(f.toMap()..['id'] = f.id, 'available'),
+              );
+            }),
+            _buildPaginationFooter(paged.page, paged.totalPages),
+          ],
         );
       },
     );
@@ -600,20 +733,57 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
           );
         }
 
-        return Column(
-          children: fixtures.map((doc) {
-            final fixture = <String, dynamic>{
-              ...doc.data() as Map<String, dynamic>,
-              'id': doc.id,
-            };
+        final paged = _paginate(fixtures);
 
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: _buildFixtureCard(fixture, status),
-            );
-          }).toList(),
+        return Column(
+          children: [
+            ...paged.items.map((doc) {
+              final fixture = <String, dynamic>{
+                ...doc.data() as Map<String, dynamic>,
+                'id': doc.id,
+              };
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _buildFixtureCard(fixture, status),
+              );
+            }),
+            _buildPaginationFooter(paged.page, paged.totalPages),
+          ],
         );
       },
+    );
+  }
+
+  /// Slices [items] down to the current page, clamping [_page] so switching
+  /// to a shorter list (e.g. after a fixture gets assigned) never leaves the
+  /// view stuck past the end.
+  ({List<T> items, int page, int totalPages}) _paginate<T>(List<T> items) {
+    final totalPages = ((items.length / _pageSize).ceil()).clamp(1, 1 << 30).toInt();
+    final page = _page.clamp(0, totalPages - 1).toInt();
+    final start = page * _pageSize;
+    final end = (start + _pageSize).clamp(0, items.length).toInt();
+    return (items: items.sublist(start, end), page: page, totalPages: totalPages);
+  }
+
+  Widget _buildPaginationFooter(int page, int totalPages) {
+    if (totalPages <= 1) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          IconButton(
+            onPressed: page > 0 ? () => setState(() => _page = page - 1) : null,
+            icon: const Icon(Icons.chevron_left),
+          ),
+          Text('Page ${page + 1} of $totalPages'),
+          IconButton(
+            onPressed: page < totalPages - 1 ? () => setState(() => _page = page + 1) : null,
+            icon: const Icon(Icons.chevron_right),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
@@ -19,8 +21,31 @@ class ProfilesScreen extends StatefulWidget {
 }
 
 class _ProfilesScreenState extends State<ProfilesScreen> {
+  static const int _pageSize = 12;
+
   bool _isAdmin = false;
   bool _resyncing = false;
+
+  StreamSubscription<List<UserModel>>? _teachersSub;
+
+  // Cached, not rebuilt-from-scratch on every Firestore snapshot. The old
+  // implementation nested a FutureBuilder (for live unit counts) inside the
+  // StreamBuilder that watches teachers, so *every* snapshot event — even an
+  // unrelated metadata blip — kicked off a brand-new Future and reset that
+  // FutureBuilder to its loading state. That's what made the grid "flash"
+  // to nothing every time the underlying data refreshed. Fetching live
+  // units ourselves and only calling setState once the result is in means
+  // the previously-rendered cards keep showing until the fresh numbers are
+  // ready — no more disappearing/flicker.
+  List<UserModel> _teachers = [];
+  Map<String, int> _liveUnits = {};
+  int _maxUnits = 24;
+  bool _initialLoading = true;
+  Object? _loadError;
+
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+  int _page = 0;
 
   @override
   void initState() {
@@ -28,6 +53,55 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
     AdminService().isAdmin().then((value) {
       if (mounted) setState(() => _isAdmin = value);
     });
+    AdminConfigService().getMaxUnitsPerTeacher().then((value) {
+      if (mounted) setState(() => _maxUnits = value);
+    });
+    _searchController.addListener(() {
+      setState(() {
+        _query = _searchController.text.trim().toLowerCase();
+        _page = 0; // reset to first page whenever the search changes
+      });
+    });
+    _subscribeToTeachers();
+  }
+
+  void _subscribeToTeachers() {
+    _teachersSub = UserService().watchTeachers().listen(
+      (teachers) {
+        if (!mounted) return;
+        setState(() {
+          _teachers = teachers;
+          _initialLoading = false;
+          _loadError = null;
+        });
+        _refreshLiveUnits();
+      },
+      onError: (e) {
+        if (!mounted) return;
+        setState(() {
+          _loadError = e;
+          _initialLoading = false;
+        });
+      },
+    );
+  }
+
+  Future<void> _refreshLiveUnits() async {
+    try {
+      final units = await UserService().getLivePermanentUnitsForAllTeachers();
+      if (!mounted) return;
+      setState(() => _liveUnits = units);
+    } catch (_) {
+      // Keep showing whatever units we already had rather than clearing
+      // the grid over a transient failure fetching the live counts.
+    }
+  }
+
+  @override
+  void dispose() {
+    _teachersSub?.cancel();
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _resyncTeachers() async {
@@ -56,151 +130,184 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
     }
   }
 
+  List<UserModel> get _filteredTeachers {
+    if (_query.isEmpty) return _teachers;
+    return _teachers.where((t) {
+      return t.name.toLowerCase().contains(_query) ||
+          t.email.toLowerCase().contains(_query);
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<int>(
-      future: AdminConfigService().getMaxUnitsPerTeacher(),
-      builder: (context, maxUnitsSnap) {
-        final maxUnits = maxUnitsSnap.data ?? 24;
-        return StreamBuilder<List<UserModel>>(
-          stream: UserService().watchTeachers(),
-          builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
+    if (_loadError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline, size: 40, color: Colors.redAccent),
+              const SizedBox(height: 12),
+              const Text(
+                'Couldn\'t load teacher profiles',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '$_loadError',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12),
+              ),
+              // If this shows "permission-denied", the signed-in account's
+              // email isn't covered by the @akesp.net allow-list in
+              // Firestore rules' isAllowedDomain() — that's the rules
+              // doing their job, not a bug in this screen.
+              if (_isAdmin) ...[
+                const SizedBox(height: 16),
+                OutlinedButton.icon(
+                  onPressed: _resyncing ? null : _resyncTeachers,
+                  icon: _resyncing
+                      ? const SizedBox(
+                          width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.sync),
+                  label: const Text('Re-sync teachers from Auth'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_initialLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (_teachers.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('No Teachers Found'),
+            if (_isAdmin) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _resyncing ? null : _resyncTeachers,
+                icon: _resyncing
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.sync),
+                label: const Text('Re-sync teachers from Auth'),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    final filtered = _filteredTeachers;
+    final totalPages = ((filtered.length / _pageSize).ceil()).clamp(1, 1 << 30).toInt();
+    final page = _page.clamp(0, totalPages - 1).toInt();
+    final start = page * _pageSize;
+    final end = (start + _pageSize).clamp(0, filtered.length).toInt();
+    final pageItems = filtered.isEmpty ? <UserModel>[] : filtered.sublist(start, end);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth > 900;
+        final crossAxisCount = isWide ? 3 : 1;
+
+        return Column(
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                  AppTheme.pagePadding(context).horizontal / 2, 12, AppTheme.pagePadding(context).horizontal / 2, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchController,
+                      decoration: InputDecoration(
+                        hintText: 'Search teachers by name or email',
+                        prefixIcon: const Icon(Icons.search, size: 20),
+                        isDense: true,
+                        suffixIcon: _query.isEmpty
+                            ? null
+                            : IconButton(
+                                icon: const Icon(Icons.clear, size: 18),
+                                onPressed: () => _searchController.clear(),
+                              ),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                  if (_isAdmin) ...[
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: _resyncing ? null : _resyncTeachers,
+                      icon: _resyncing
+                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.sync, size: 18),
+                      label: const Text('Re-sync'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (filtered.isEmpty)
+              const Expanded(
+                child: Center(child: Text('No teachers match your search')),
+              )
+            else ...[
+              Expanded(
+                child: GridView.builder(
+                  padding: AppTheme.pagePadding(context),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: crossAxisCount,
+                    crossAxisSpacing: 16,
+                    mainAxisSpacing: 16,
+                    // A fixed, generous height instead of an aspect ratio: the
+                    // card's content (avatar row + two stat chips + a progress
+                    // bar + two action buttons) doesn't scale with width, so a
+                    // ratio-based height was overflowing on narrower phones.
+                    mainAxisExtent: 268,
+                  ),
+                  itemCount: pageItems.length,
+                  itemBuilder: (context, index) {
+                    final teacher = pageItems[index];
+                    return _TeacherCard(
+                      key: ValueKey(teacher.uid),
+                      teacher: teacher,
+                      maxUnits: _maxUnits,
+                      livePermanentUnits: _liveUnits[teacher.uid] ?? 0,
+                      isAdmin: _isAdmin,
+                    )
+                        .animate()
+                        .fadeIn(duration: 300.ms)
+                        .slideY(begin: 0.1);
+                  },
+                ),
+              ),
+              if (totalPages > 1)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(Icons.error_outline, size: 40, color: Colors.redAccent),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Couldn\'t load teacher profiles',
-                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                      IconButton(
+                        onPressed: page > 0 ? () => setState(() => _page = page - 1) : null,
+                        icon: const Icon(Icons.chevron_left),
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '${snapshot.error}',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12),
+                      Text('Page ${page + 1} of $totalPages'),
+                      IconButton(
+                        onPressed: page < totalPages - 1 ? () => setState(() => _page = page + 1) : null,
+                        icon: const Icon(Icons.chevron_right),
                       ),
-                      // If this shows "permission-denied", the signed-in account's
-                      // email isn't covered by the @akesp.net allow-list in
-                      // Firestore rules' isAllowedDomain() — that's the rules
-                      // doing their job, not a bug in this screen.
-                      if (_isAdmin) ...[
-                        const SizedBox(height: 16),
-                        OutlinedButton.icon(
-                          onPressed: _resyncing ? null : _resyncTeachers,
-                          icon: _resyncing
-                              ? const SizedBox(
-                                  width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                              : const Icon(Icons.sync),
-                          label: const Text('Re-sync teachers from Auth'),
-                        ),
-                      ],
                     ],
                   ),
                 ),
-              );
-            }
-
-            if (!snapshot.hasData) {
-              return const Center(child: CircularProgressIndicator());
-            }
-
-            final teachers = snapshot.data!;
-
-            if (teachers.isEmpty) {
-              return Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text('No Teachers Found'),
-                    if (_isAdmin) ...[
-                      const SizedBox(height: 12),
-                      OutlinedButton.icon(
-                        onPressed: _resyncing ? null : _resyncTeachers,
-                        icon: _resyncing
-                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                            : const Icon(Icons.sync),
-                        label: const Text('Re-sync teachers from Auth'),
-                      ),
-                    ],
-                  ],
-                ),
-              );
-            }
-
-            // Live, computed-from-weekly_timetables permanent unit count
-            // for every teacher in ONE query — this is the actual fix for
-            // "profile page doesn't show calculated units". The
-            // `defaultUnits` field on each teacher's user doc is never
-            // recalculated when their schedule changes (see UserService
-            // for the full story), so the cards used to always show
-            // whatever it was last manually reset to — usually 0.
-            return FutureBuilder<Map<String, int>>(
-              future: UserService().getLivePermanentUnitsForAllTeachers(),
-              builder: (context, unitsSnap) {
-                final liveUnits = unitsSnap.data ?? const {};
-
-                return LayoutBuilder(
-                  builder: (context, constraints) {
-                    final isWide = constraints.maxWidth > 900;
-                    final crossAxisCount = isWide ? 3 : 1;
-
-                    return Column(
-                      children: [
-                        if (_isAdmin)
-                          Padding(
-                            padding: EdgeInsets.fromLTRB(
-                                AppTheme.pagePadding(context).horizontal / 2, 12, AppTheme.pagePadding(context).horizontal / 2, 0),
-                            child: Align(
-                              alignment: Alignment.centerRight,
-                              child: TextButton.icon(
-                                onPressed: _resyncing ? null : _resyncTeachers,
-                                icon: _resyncing
-                                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                                    : const Icon(Icons.sync, size: 18),
-                                label: const Text('Re-sync from Auth'),
-                              ),
-                            ),
-                          ),
-                        Expanded(
-                          child: GridView.builder(
-                            padding: AppTheme.pagePadding(context),
-                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: crossAxisCount,
-                              crossAxisSpacing: 16,
-                              mainAxisSpacing: 16,
-                              // A fixed, generous height instead of an aspect ratio: the
-                              // card's content (avatar row + two stat chips + a progress
-                              // bar + two action buttons) doesn't scale with width, so a
-                              // ratio-based height was overflowing on narrower phones.
-                              mainAxisExtent: 268,
-                            ),
-                            itemCount: teachers.length,
-                            itemBuilder: (context, index) {
-                              final teacher = teachers[index];
-                              return _TeacherCard(
-                                teacher: teacher,
-                                maxUnits: maxUnits,
-                                livePermanentUnits: liveUnits[teacher.uid] ?? 0,
-                                isAdmin: _isAdmin,
-                              )
-                                  .animate()
-                                  .fadeIn(duration: 400.ms)
-                                  .slideY(begin: 0.1);
-                            },
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                );
-              },
-            );
-          },
+            ],
+          ],
         );
       },
     );
@@ -214,6 +321,7 @@ class _TeacherCard extends StatelessWidget {
   final bool isAdmin;
 
   const _TeacherCard({
+    super.key,
     required this.teacher,
     required this.maxUnits,
     required this.livePermanentUnits,

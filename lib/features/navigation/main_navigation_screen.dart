@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../admin/admin_screen.dart';
 import '../admin/pages/admin_notification_center_page.dart';
+import '../../core/services/admin_config_service.dart';
 import '../../core/services/admin_service.dart';
 import '../../core/services/announcement_service.dart';
 import '../../core/services/auth_service.dart';
@@ -28,12 +29,14 @@ class MainNavigationScreen extends StatefulWidget {
 class _MainNavigationScreenState extends State<MainNavigationScreen> {
   int currentIndex = 0;
   late final Future<bool> _adminFuture;
+  late final Stream<bool> _marketplaceEnabledStream;
   Timer? _housekeepingTimer;
 
   @override
   void initState() {
     super.initState();
     _adminFuture = AdminService().isAdmin();
+    _marketplaceEnabledStream = AdminConfigService().watchAllowFixtureMarketplace();
     _initBackgroundServices();
   }
 
@@ -94,58 +97,81 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
         final isAdmin = snapshot.data ?? false;
 
-        final pages = [
-          const HomeScreen(),
-          const TeacherTimetableScreen(),
-          const ProfilesScreen(),
-          const FixtureMarketplaceScreen(),
-          const AdminNotificationCenterPage(),
-          if (isAdmin) const AdminScreen(),
-        ];
+        return StreamBuilder<bool>(
+          stream: _marketplaceEnabledStream,
+          initialData: false,
+          builder: (context, marketplaceSnap) {
+            // Fixture Marketplace is closed for now — this admin-configurable
+            // toggle (System Settings > "Allow fixture marketplace") is
+            // currently off by default. Flipping it back on brings the tab
+            // straight back for everyone, live, with no redeploy needed.
+            final marketplaceEnabled = marketplaceSnap.data ?? false;
 
-        final destinations = <NavigationDestination>[
-          const NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home),
-            label: 'Home',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.calendar_today_outlined),
-            selectedIcon: Icon(Icons.calendar_today),
-            label: 'Schedule',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.people_outline),
-            selectedIcon: Icon(Icons.people),
-            label: 'Profiles',
-          ),
-          NavigationDestination(
-            icon: _AvailableFixturesBadgeIcon(selected: false),
-            selectedIcon: _AvailableFixturesBadgeIcon(selected: true),
-            label: 'Fixtures',
-          ),
-          NavigationDestination(
-            icon: _UnreadNotificationsBadgeIcon(selected: false),
-            selectedIcon: _UnreadNotificationsBadgeIcon(selected: true),
-            label: 'Notifications',
-          ),
-          if (isAdmin)
-            const NavigationDestination(
-              icon: Icon(Icons.admin_panel_settings_outlined),
-              selectedIcon: Icon(Icons.admin_panel_settings),
-              label: 'Admin',
-            ),
-          ];
+            final pages = [
+              const HomeScreen(),
+              const TeacherTimetableScreen(),
+              const ProfilesScreen(),
+              if (marketplaceEnabled) const FixtureMarketplaceScreen(),
+              const AdminNotificationCenterPage(),
+              if (isAdmin) const AdminScreen(),
+            ];
 
-        // Keep selection valid when admin status changes.
-        final effectiveIndex = currentIndex.clamp(0, pages.length - 1);
+            final destinations = <NavigationDestination>[
+              const NavigationDestination(
+                icon: Icon(Icons.home_outlined),
+                selectedIcon: Icon(Icons.home),
+                label: 'Home',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.calendar_today_outlined),
+                selectedIcon: Icon(Icons.calendar_today),
+                label: 'Schedule',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.people_outline),
+                selectedIcon: Icon(Icons.people),
+                label: 'Profiles',
+              ),
+              if (marketplaceEnabled)
+                NavigationDestination(
+                  icon: _AvailableFixturesBadgeIcon(selected: false),
+                  selectedIcon: _AvailableFixturesBadgeIcon(selected: true),
+                  label: 'Fixtures',
+                ),
+              NavigationDestination(
+                icon: _UnreadNotificationsBadgeIcon(selected: false),
+                selectedIcon: _UnreadNotificationsBadgeIcon(selected: true),
+                label: 'Notifications',
+              ),
+              if (isAdmin)
+                const NavigationDestination(
+                  icon: Icon(Icons.admin_panel_settings_outlined),
+                  selectedIcon: Icon(Icons.admin_panel_settings),
+                  label: 'Admin',
+                ),
+            ];
 
-        return AppBackground(
-          child: Stack(
-            children: [
-              Scaffold(
-                backgroundColor: Colors.transparent,
-                appBar: AppBar(
+            return _buildScaffold(context, pages, destinations);
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildScaffold(
+    BuildContext context,
+    List<Widget> pages,
+    List<NavigationDestination> destinations,
+  ) {
+    // Keep selection valid when admin/marketplace visibility changes.
+    final effectiveIndex = currentIndex.clamp(0, pages.length - 1);
+
+    return AppBackground(
+      child: Stack(
+        children: [
+          Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(
               title: const Text('AKESP Timetable System'),
               actions: [
                 Padding(
@@ -215,19 +241,17 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
               duration: const Duration(milliseconds: 300),
               child: pages[effectiveIndex],
             ),
-                bottomNavigationBar: NavigationBar(
-                  selectedIndex: effectiveIndex,
-                  destinations: destinations,
-                  onDestinationSelected: (index) {
-                    setState(() => currentIndex = index);
-                  },
-                ),
-              ),
-              const AnnouncementPromptOverlay(),
-            ],
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: effectiveIndex,
+              destinations: destinations,
+              onDestinationSelected: (index) {
+                setState(() => currentIndex = index);
+              },
+            ),
           ),
-        );
-      },
+          const AnnouncementPromptOverlay(),
+        ],
+      ),
     );
   }
 }

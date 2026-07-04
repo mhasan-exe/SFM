@@ -231,6 +231,24 @@ class AdminConfigService {
     return doc.data();
   }
 
+  /// Whether the teacher-facing Fixture Marketplace tab (self-claim board)
+  /// should be shown at all. Currently defaults to `false` (closed) — the
+  /// marketplace isn't needed right now and cover fixtures are assigned by
+  /// an admin instead (Admin > Fixture Management). Flip the "Allow fixture
+  /// marketplace" toggle in Admin > System Settings back on to re-enable it
+  /// for everyone without any code change or redeploy.
+  Future<bool> getAllowFixtureMarketplace() async {
+    final settings = await getSystemSettings();
+    return settings?['allowFixtureMarketplace'] as bool? ?? false;
+  }
+
+  /// Live version of [getAllowFixtureMarketplace] for screens (like the main
+  /// navigation shell) that need to react immediately if an admin flips the
+  /// toggle while the app is open, instead of only picking it up next launch.
+  Stream<bool> watchAllowFixtureMarketplace() {
+    return watchSystemSettings().map((s) => s?['allowFixtureMarketplace'] as bool? ?? false);
+  }
+
   // Watch system settings
   Stream<Map<String, dynamic>?> watchSystemSettings() {
     return _configs.doc('system_settings').snapshots().map((doc) {

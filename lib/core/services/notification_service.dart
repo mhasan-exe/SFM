@@ -359,6 +359,36 @@ class NotificationService {
     }
   }
 
+  /// Marks every unread notification belonging to the signed-in user as
+  /// read, in one batched write. Deliberately scoped to the current user
+  /// only — even when an admin is looking at the "all notifications" view,
+  /// "mark all as read" must never flip the read state of someone else's
+  /// notification (that would silently clear their own unread badge count
+  /// without them having seen anything).
+  Future<int> markAllNotificationsAsRead() async {
+    final userId = _auth.currentUser?.uid;
+    if (userId == null) return 0;
+
+    final snap = await _firestore
+        .collection('notifications')
+        .where('userId', isEqualTo: userId)
+        .where('read', isEqualTo: false)
+        .get();
+
+    if (snap.docs.isEmpty) return 0;
+
+    const batchLimit = 400;
+    final docs = snap.docs;
+    for (var i = 0; i < docs.length; i += batchLimit) {
+      final batch = _firestore.batch();
+      for (final d in docs.skip(i).take(batchLimit)) {
+        batch.update(d.reference, {'read': true});
+      }
+      await batch.commit();
+    }
+    return docs.length;
+  }
+
   // ---------------------------------------------------------------------
   // Periodic reminder sweep — driven by actual Time Profile period times,
   // not hardcoded unit numbers. Call this roughly once a minute (the main

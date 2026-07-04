@@ -1623,6 +1623,16 @@ class TimetableService {
   /// Updates editable class metadata (name, time profile, units/day, working
   /// days). Used by the admin "Manage Classes" screen's Edit action.
   ///
+  /// [className] is denormalized (copied) onto every weekly slot, every
+  /// per-date exception, and every fixture (cover request) that belongs to
+  /// this class -- that's what lets a teacher's timetable/fixture card show
+  /// a class name without a second read. Renaming the class here used to
+  /// only touch the `classes/{id}` doc, leaving every one of those copies
+  /// stuck on the old name forever (schedules, fixtures, notifications --
+  /// everywhere except the "Manage Classes" list itself). This now cascades
+  /// the new name to all of them in the same call, so a rename is enforced
+  /// everywhere immediately.
+  ///
   /// Note: changing [timeProfileId] or [unitsPerDay] does not retroactively
   /// remove existing weekly slots; call [ensureWeeklyScaffold] afterwards if
   /// you want the grid to pick up newly-added periods/days.
@@ -1633,6 +1643,9 @@ class TimetableService {
     required int unitsPerDay,
     required List<String> workingDays,
   }) async {
+    final existing = await _classes.doc(classId).get();
+    final oldName = existing.data()?['className'] as String?;
+
     await _classes.doc(classId).set({
       'className': className,
       'timeProfileId': timeProfileId,
@@ -1640,6 +1653,55 @@ class TimetableService {
       'workingDays': workingDays,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
+
+    if (oldName != className) {
+      await _cascadeClassNameRename(classId: classId, className: className);
+    }
+  }
+
+  /// Rewrites every denormalized `className` copy for [classId] to
+  /// [className]: weekly slots, per-date exceptions, and fixtures (open,
+  /// claimed, assigned, and expired). Chunked into batches of 400 writes --
+  /// Firestore's per-batch limit -- so this stays safe even for a class
+  /// with a large history of exceptions/fixtures.
+  Future<void> _cascadeClassNameRename({
+    required String classId,
+    required String className,
+  }) async {
+    const batchLimit = 400;
+
+    Future<void> renameAllDocs(QuerySnapshot<Map<String, dynamic>> snap) async {
+      final docs = snap.docs;
+      for (var i = 0; i < docs.length; i += batchLimit) {
+        final batch = _firestore.batch();
+        for (final d in docs.skip(i).take(batchLimit)) {
+          batch.update(d.reference, {'className': className});
+        }
+        await batch.commit();
+      }
+    }
+
+    final slots = await _weekly.where('classId', isEqualTo: classId).get();
+    await renameAllDocs(slots);
+
+    final exceptions = await _exceptions.where('classId', isEqualTo: classId).get();
+    await renameAllDocs(exceptions);
+
+    try {
+      final fixturesSnap = await _firestore
+          .collection('fixtures')
+          .where('classId', isEqualTo: classId)
+          .get();
+      await renameAllDocs(fixturesSnap);
+    } catch (_) {
+      // Fixtures are secondary data; a failure here must never block the
+      // rename the admin actually asked for (slots/exceptions already saved).
+    }
+
+    await _log('rename_class_cascade', {
+      'classId': classId,
+      'newClassName': className,
+    });
   }
 
   /// Deletes a class AND every piece of data that refers to it, in one

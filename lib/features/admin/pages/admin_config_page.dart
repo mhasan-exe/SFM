@@ -34,7 +34,7 @@ class _AdminConfigPageState extends State<AdminConfigPage> {
   String? _selectedPresetId;
 
   // Settings
-  bool allowFixtureMarketplace = true;
+  bool allowFixtureMarketplace = false;
   bool allowTeacherLeaves = true;
   bool requireLeaveApproval = true;
   bool allowQuotaOverride = true;
@@ -73,7 +73,7 @@ class _AdminConfigPageState extends State<AdminConfigPage> {
         resetDayController.text = resetSchedule['resetDay'] ?? '';
       }
       if (settings != null) {
-        allowFixtureMarketplace = settings['allowFixtureMarketplace'] ?? true;
+        allowFixtureMarketplace = settings['allowFixtureMarketplace'] ?? false;
         allowTeacherLeaves = settings['allowTeacherLeaveRequests'] ?? true;
         requireLeaveApproval = settings['requireApprovalForLeaves'] ?? true;
         allowQuotaOverride = settings['allowQuotaOverride'] ?? true;

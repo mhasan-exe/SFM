@@ -17,8 +17,12 @@ class AdminNotificationCenterPage extends StatefulWidget {
 
 class _AdminNotificationCenterPageState
     extends State<AdminNotificationCenterPage> {
+  static const int _pageSize = 15;
+
   final _notificationService = NotificationService();
   late final Future<bool> _isAdminFuture;
+  bool _markingAll = false;
+  int _page = 0;
 
   @override
   void initState() {
@@ -31,6 +35,26 @@ class _AdminNotificationCenterPageState
     final id = doc['id'] as String?;
     if (id == null || id.isEmpty) return;
     await _notificationService.markNotificationAsRead(id);
+  }
+
+  Future<void> _markAllAsRead() async {
+    setState(() => _markingAll = true);
+    try {
+      final count = await _notificationService.markAllNotificationsAsRead();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(count > 0 ? 'Marked $count notification(s) as read.' : 'Nothing to mark — you\'re all caught up.'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Couldn\'t mark all as read: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _markingAll = false);
+    }
   }
 
   @override
@@ -65,26 +89,50 @@ class _AdminNotificationCenterPageState
               }
 
               final notifications = snapshot.data ?? [];
+              final hasUnread = notifications.any((n) => n['read'] != true);
+
+              final totalPages = notifications.isEmpty
+                  ? 1
+                  : (notifications.length / _pageSize).ceil();
+              final page = _page.clamp(0, totalPages - 1).toInt();
+              final start = page * _pageSize;
+              final end = (start + _pageSize).clamp(0, notifications.length).toInt();
+              final pageItems =
+                  notifications.isEmpty ? <Map<String, dynamic>>[] : notifications.sublist(start, end);
 
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                    child: Text(
-                      isAdmin ? 'All notifications (admin view)' : 'Your notifications',
-                      style: const TextStyle(color: Colors.white60, fontSize: 12),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            isAdmin ? 'All notifications (admin view)' : 'Your notifications',
+                            style: const TextStyle(color: Colors.white60, fontSize: 12),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: (!hasUnread || _markingAll) ? null : _markAllAsRead,
+                          icon: _markingAll
+                              ? const SizedBox(
+                                  width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.done_all, size: 18),
+                          label: const Text('Mark all as read'),
+                        ),
+                      ],
                     ),
                   ),
                   Expanded(
                     child: notifications.isEmpty
                         ? const Center(child: Text('No notifications yet'))
                         : ListView.separated(
-                            padding: const EdgeInsets.all(16),
-                            itemCount: notifications.length,
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                            itemCount: pageItems.length,
                             separatorBuilder: (_, __) => const SizedBox(height: 12),
                             itemBuilder: (context, index) {
-                              final n = notifications[index];
+                              final n = pageItems[index];
 
                               final title = n['title']?.toString() ?? 'Notification';
                               final body = n['body']?.toString() ?? '';
@@ -142,6 +190,24 @@ class _AdminNotificationCenterPageState
                             },
                           ),
                   ),
+                  if (notifications.isNotEmpty && totalPages > 1)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          IconButton(
+                            onPressed: page > 0 ? () => setState(() => _page = page - 1) : null,
+                            icon: const Icon(Icons.chevron_left),
+                          ),
+                          Text('Page ${page + 1} of $totalPages'),
+                          IconButton(
+                            onPressed: page < totalPages - 1 ? () => setState(() => _page = page + 1) : null,
+                            icon: const Icon(Icons.chevron_right),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               );
             },
