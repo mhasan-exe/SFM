@@ -230,8 +230,89 @@ class FixtureService {
   // before Cloud Functions existed — the aspect this reversal gives up is
   // only the server-trusted validation of *whose* fixtureUnits a write is
   // allowed to touch.
+  //
+  // THIS IS EXACTLY WHY MANUAL ADMIN ASSIGNMENT CAN FAIL WITH "PERMISSION
+  // DENIED": assignFixture writes the fixture doc AND the target teacher's
+  // `fixtureUnits` in one transaction, from the *admin's* session — not
+  // the affected teacher's. If `fixtureUnitsStepOnly` only trusts
+  // `request.auth.uid == userId` for that field (no admin bypass), the
+  // whole transaction is rejected. Firestore transactions are atomic, so
+  // the fixture doc's `status` should NOT actually flip to "assigned"
+  // either — a UI that briefly shows it as assigned anyway is almost
+  // certainly the SDK's local cache optimistically echoing the write
+  // before the server rejects it, then quietly reverting a moment later.
+  // That's what [resyncFixtureData] below forces past: a server-only
+  // re-read clears any such stale echo immediately, and it also repairs
+  // any genuine fixtureUnits drift by recomputing every teacher's count
+  // from their actual claimed/assigned fixtures (the real source of
+  // truth) rather than trusting whatever the counter currently says.
+  //
+  // Note this button cannot make a permission-denied assignment start
+  // succeeding — that requires an `isAdmin() ||` bypass added to the
+  // `fixtureUnitsStepOnly` rule in firestore.rules (not part of this
+  // lib/ upload, so it isn't something this codebase change can fix).
 
   String get _currentUid => FirebaseAuth.instance.currentUser?.uid ?? '';
+
+  /// Manual data-integrity repair + hard refresh for the admin fixture
+  /// management page's "Resync" button. See the REVERSAL NOTE above for
+  /// why this exists. Recomputes every teacher's `fixtureUnits` directly
+  /// from fixtures currently claimed/assigned to them (bypassing the local
+  /// cache with a server-only read first), and overwrites any counter that
+  /// has drifted from that truth — including resetting teachers back to 0
+  /// who have no real claimed/assigned fixture behind their count at all.
+  Future<Map<String, dynamic>> resyncFixtureData() async {
+    final fixturesSnap =
+        await _fixtures.get(const GetOptions(source: Source.server));
+
+    final claimedCounts = <String, int>{};
+    final assignedCounts = <String, int>{};
+
+    for (final doc in fixturesSnap.docs) {
+      final data = doc.data();
+      final status = data['status'] as String?;
+      if (status == 'claimed') {
+        final claimedBy = data['claimedBy'] as String?;
+        if (claimedBy != null && claimedBy.isNotEmpty) {
+          claimedCounts[claimedBy] = (claimedCounts[claimedBy] ?? 0) + 1;
+        }
+      } else if (status == 'assigned') {
+        final assignedTo = data['assignedTeacherId'] as String?;
+        if (assignedTo != null && assignedTo.isNotEmpty) {
+          assignedCounts[assignedTo] = (assignedCounts[assignedTo] ?? 0) + 1;
+        }
+      }
+    }
+
+    final usersSnap = await FirebaseFirestore.instance
+        .collection('users')
+        .where('role', isEqualTo: 'teacher')
+        .get(const GetOptions(source: Source.server));
+
+    final toFix = <DocumentReference<Map<String, dynamic>>, int>{};
+    for (final doc in usersSnap.docs) {
+      final correctUnits = (claimedCounts[doc.id] ?? 0) + (assignedCounts[doc.id] ?? 0);
+      final currentUnits = (doc.data()['fixtureUnits'] as int?) ?? 0;
+      if (currentUnits != correctUnits) {
+        toFix[doc.reference] = correctUnits;
+      }
+    }
+
+    const batchLimit = 400;
+    final entries = toFix.entries.toList();
+    for (var i = 0; i < entries.length; i += batchLimit) {
+      final batch = FirebaseFirestore.instance.batch();
+      for (final e in entries.skip(i).take(batchLimit)) {
+        batch.update(e.key, {'fixtureUnits': e.value});
+      }
+      await batch.commit();
+    }
+
+    return {
+      'totalFixtures': fixturesSnap.docs.length,
+      'teachersRepaired': entries.length,
+    };
+  }
 
   /// Clamped, never-negative fixtureUnits adjustment. The caller must have
   /// already read [userRef] inside the SAME transaction (Firestore requires

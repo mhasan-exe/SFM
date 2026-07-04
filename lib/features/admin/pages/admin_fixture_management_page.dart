@@ -26,6 +26,8 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
   int _selectedTab = 0;
   int _page = 0;
   Timer? _escalationTimer;
+  bool _resyncing = false;
+  late final Stream<bool> _marketplaceEnabledStream;
 
   void _selectTab(int index) {
     setState(() {
@@ -37,6 +39,7 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
   @override
   void initState() {
     super.initState();
+    _marketplaceEnabledStream = AdminConfigService().watchAllowFixtureMarketplace();
     // Run once immediately, then keep checking every minute so unclaimed
     // fixtures get escalated to admin as soon as their claim window closes
     // — not just when someone happens to open this page.
@@ -51,6 +54,31 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
   void dispose() {
     _escalationTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _resyncFixtureData() async {
+    setState(() => _resyncing = true);
+    try {
+      final result = await fixtureService.resyncFixtureData();
+      if (!mounted) return;
+      final repaired = result['teachersRepaired'] as int? ?? 0;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            repaired > 0
+                ? 'Resync complete: corrected $repaired teacher unit count(s).'
+                : 'Resync complete: everything already matches.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Resync failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _resyncing = false);
+    }
   }
 
   Future<void> _runEscalationCheck() async {
@@ -468,6 +496,18 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
           backgroundColor: Colors.transparent,
           actions: [
             Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Center(
+                child: OutlinedButton.icon(
+                  onPressed: _resyncing ? null : _resyncFixtureData,
+                  icon: _resyncing
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.sync),
+                  label: const Text('Resync'),
+                ),
+              ),
+            ),
+            Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Center(
                 child: ElevatedButton.icon(
@@ -497,46 +537,64 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
         ),
         body: Column(
           children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final narrow = constraints.maxWidth < 600;
-                return Container(
-                  margin: EdgeInsets.symmetric(
-                    horizontal: narrow ? 12 : 16,
-                    vertical: narrow ? 10 : 14,
-                  ),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: narrow
-                      ? Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            alignment: WrapAlignment.center,
-                            children: [
-                              _buildTab('Available', 0, compact: true),
-                              _buildTab('Claimed', 1, compact: true),
-                              _buildTab('Assigned', 2, compact: true),
-                              _buildTab('Expired', 3, compact: true),
-                              _buildNeedsAssignmentTab(4, compact: true),
-                            ],
-                          ),
-                        )
-                      : Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Row(
-                            children: [
-                              _buildTab('Available', 0),
-                              _buildTab('Claimed', 1),
-                              _buildTab('Assigned', 2),
-                              _buildTab('Expired', 3),
-                              _buildNeedsAssignmentTab(4),
-                            ],
-                          ),
-                        ),
+            StreamBuilder<bool>(
+              stream: _marketplaceEnabledStream,
+              initialData: false,
+              builder: (context, marketplaceSnap) {
+                final marketplaceEnabled = marketplaceSnap.data ?? false;
+                // The self-claim marketplace is closed by default (see
+                // AdminConfigService.getAllowFixtureMarketplace), so a fresh
+                // fixture can never end up "claimed" going forward — only
+                // ever "available" until an admin assigns it. Hiding this
+                // tab reflects that instead of showing an always-empty
+                // bucket. Flipping the marketplace back on brings it right
+                // back, live.
+                if (!marketplaceEnabled && _selectedTab == 1) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _selectTab(0);
+                  });
+                }
+
+                return LayoutBuilder(
+                  builder: (context, constraints) {
+                    final narrow = constraints.maxWidth < 600;
+                    return Container(
+                      margin: EdgeInsets.symmetric(
+                        horizontal: narrow ? 12 : 16,
+                        vertical: narrow ? 10 : 14,
+                      ),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: narrow
+                          ? Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  _buildTab('Available', 0, compact: true),
+                                  if (marketplaceEnabled) _buildTab('Claimed', 1, compact: true),
+                                  _buildTab('Assigned', 2, compact: true),
+                                  _buildTab('Expired', 3, compact: true),
+                                ],
+                              ),
+                            )
+                          : Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(
+                                children: [
+                                  _buildTab('Available', 0),
+                                  if (marketplaceEnabled) _buildTab('Claimed', 1),
+                                  _buildTab('Assigned', 2),
+                                  _buildTab('Expired', 3),
+                                ],
+                              ),
+                            ),
+                    );
+                  },
                 );
               },
             ),
@@ -553,66 +611,6 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
   }
 
 
-  Widget _buildNeedsAssignmentTab(int index, {bool compact = false}) {
-    return StreamBuilder<List<FixtureModel>>(
-      stream: fixtureService.watchFixturesNeedingManualAssignment(),
-      builder: (context, snapshot) {
-        final count = snapshot.data?.length ?? 0;
-        final selected = _selectedTab == index;
-        final label = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Needs Assignment'),
-            if (count > 0) ...[
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                decoration: BoxDecoration(
-                  color: Colors.red,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '$count',
-                  style: const TextStyle(color: Colors.white, fontSize: 11),
-                ),
-              ),
-            ],
-          ],
-        );
-
-        final tab = GestureDetector(
-          onTap: () => _selectTab(index),
-          child: Container(
-            padding: compact
-                ? const EdgeInsets.symmetric(vertical: 10, horizontal: 12)
-                : const EdgeInsets.symmetric(vertical: 12),
-            decoration: BoxDecoration(
-              color: selected ? Colors.red.withValues(alpha: 0.15) : Colors.transparent,
-              borderRadius: compact ? BorderRadius.circular(10) : null,
-              border: compact
-                  ? null
-                  : Border(
-                      bottom: BorderSide(
-                        color: selected ? Colors.red : Colors.transparent,
-                        width: 3,
-                      ),
-                    ),
-            ),
-            child: DefaultTextStyle(
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
-                color: selected ? Colors.red : Colors.grey,
-              ),
-              child: label,
-            ),
-          ),
-        );
-
-        return compact ? tab : Expanded(child: tab);
-      },
-    );
-  }
 
   Widget _buildTab(String label, int index, {bool compact = false}) {
     final selected = _selectedTab == index;
@@ -651,52 +649,7 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
   }
 
 
-  Widget _buildNeedsAssignmentContent() {
-    return StreamBuilder<List<FixtureModel>>(
-      stream: fixtureService.watchFixturesNeedingManualAssignment(),
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-
-        final fixtures = snapshot.data!;
-
-        if (fixtures.isEmpty) {
-          return const Center(
-            child: Padding(
-              padding: EdgeInsets.all(24),
-              child: Text(
-                'Nothing needs manual assignment right now. Unclaimed '
-                'fixtures land here automatically once their 1-hour claim '
-                'window closes.',
-                textAlign: TextAlign.center,
-              ),
-            ),
-          );
-        }
-
-        final paged = _paginate(fixtures);
-
-        return Column(
-          children: [
-            ...paged.items.map((f) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: _buildFixtureCard(f.toMap()..['id'] = f.id, 'available'),
-              );
-            }),
-            _buildPaginationFooter(paged.page, paged.totalPages),
-          ],
-        );
-      },
-    );
-  }
-
   Widget _buildTabContent() {
-    if (_selectedTab == 4) {
-      return _buildNeedsAssignmentContent();
-    }
-
     final String status;
     switch (_selectedTab) {
       case 0:
