@@ -616,8 +616,17 @@ class FixtureService {
       if (previousHolder != null) {
         final prevRef = _userRef(previousHolder!);
         final prevSnap = await tx.get(prevRef);
-        final prevUnits = (prevSnap.data()?['fixtureUnits'] as int?) ?? 0;
-        _applySafeFixtureUnitsAdjustment(tx, prevRef, prevUnits, -1);
+        // The previous claimant may have since been deleted (Admin > Delete
+        // Teacher). `tx.update()` on a doc that no longer exists fails —
+        // and can surface as a confusing permission-style error rather
+        // than a clear "not found" one, since the security rule for this
+        // field only makes sense relative to an existing doc. Skip the
+        // decrement entirely in that case; there's no one left to credit
+        // it back to.
+        if (prevSnap.exists) {
+          final prevUnits = (prevSnap.data()?['fixtureUnits'] as int?) ?? 0;
+          _applySafeFixtureUnitsAdjustment(tx, prevRef, prevUnits, -1);
+        }
       }
       if (!alreadyCountsForThisFixture) {
         _applySafeFixtureUnitsAdjustment(tx, userRef, liveFixtureUnits, 1);
@@ -1239,7 +1248,13 @@ class FixtureService {
         'status': 'claimed',
         'exchangedAt': FieldValue.serverTimestamp(),
       });
-      _applySafeFixtureUnitsAdjustment(tx, fromRef, fromUnits, -1);
+      // Same reasoning as _doAssignFixture: `fromTeacherId` reflects
+      // whatever the fixture doc's claimedBy/assignedTeacherId already
+      // was, which could point to a since-deleted account. Only step
+      // their unit count down if they still exist to have it stepped.
+      if (fromSnap.exists) {
+        _applySafeFixtureUnitsAdjustment(tx, fromRef, fromUnits, -1);
+      }
       _applySafeFixtureUnitsAdjustment(tx, recipientRef, liveFixtureUnits, 1);
     });
 

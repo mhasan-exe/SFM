@@ -8,12 +8,31 @@ class AdminService {
   CollectionReference<Map<String, dynamic>> get _admins =>
       FirebaseFirestore.instance.collection('admins');
 
+  /// Checks the server directly rather than trusting Firestore's local
+  /// cache. This matters specifically here: every privileged action in the
+  /// app (assigning a fixture, editing a class, etc.) is gated on this
+  /// same check both client-side (to show/hide UI) AND server-side (the
+  /// identical `isAdmin()` function in firestore.rules, which checks
+  /// `exists(admins/{uid})`). If a plain `.get()` here is served from a
+  /// stale local cache that still says "exists: true" for a doc that's
+  /// since been removed (or was never actually created for this account),
+  /// the app would show admin UI and let someone attempt a write that the
+  /// SERVER then rejects with permission-denied — which looks exactly
+  /// like "it says insufficient permissions, but the client acted like it
+  /// was fine." Forcing a server read here closes that gap; if there's no
+  /// connectivity, this intentionally still fails closed (returns false)
+  /// rather than falling back to a cache that could be wrong in the
+  /// dangerous direction.
   Future<bool> isAdmin() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return false;
 
-    final doc = await _admins.doc(user.uid).get();
-    return doc.exists;
+    try {
+      final doc = await _admins.doc(user.uid).get(const GetOptions(source: Source.server));
+      return doc.exists;
+    } catch (_) {
+      return false;
+    }
   }
 
   

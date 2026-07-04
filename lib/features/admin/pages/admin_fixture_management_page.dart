@@ -331,8 +331,23 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
                           } catch (e) {
                             setDialogState(() => submitting = false);
                             if (!mounted) return;
+                            String message = 'Error: $e';
+                            if (e is FirebaseException && e.code == 'permission-denied') {
+                              // See fixture_service.dart's REVERSAL NOTE: an
+                              // admin can do virtually everything this
+                              // action needs under firestore.rules, so this
+                              // almost always means the signed-in account
+                              // isn't actually present in the `admins`
+                              // collection server-side — even if the app is
+                              // currently showing admin UI for it.
+                              message = 'Assignment was rejected by Firestore '
+                                  '(permission-denied) — nothing was saved. '
+                                  'This usually means this account is missing '
+                                  'from the "admins" collection on the server, '
+                                  'even though the app shows admin features.';
+                            }
                             ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Error: $e')),
+                              SnackBar(content: Text(message), duration: const Duration(seconds: 8)),
                             );
                           }
                         },
