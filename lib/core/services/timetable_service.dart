@@ -1313,7 +1313,14 @@ class TimetableService {
       // those alone; they're not a leave/cover vacancy at all.
       if (type == 'exchange') continue;
 
-      if (type == 'fixture_assigned' && date.isNotEmpty) {
+      // 'temp_cover' behaves like 'fixture_assigned' here: it's a
+      // perpetually-open cover slot generated for a temporary profile (see
+      // TempProfileService.resyncTempProfileFixtures). The moment the
+      // underlying weekly slot is reassigned away from that temp profile
+      // (a per-slot claim or a bulk replace-all), any still-open (or
+      // already-claimed) fixture for this exact date is stale — cancel it
+      // the same way a superseded leave cover would be.
+      if ((type == 'fixture_assigned' || type == 'temp_cover') && date.isNotEmpty) {
         await _cancelStaleFixtureForSlotDate(slotId, date);
       }
       batch.delete(doc.reference);

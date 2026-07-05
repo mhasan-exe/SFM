@@ -132,6 +132,62 @@ class LeaveService {
     return docRef.id;
   }
 
+  // ---------------------------------------------------------------------
+  // Admin-initiated leave — lets an admin mark ANY teacher on leave
+  // directly (e.g. a phoned-in sick day, or backfilling a leave the
+  // teacher never submitted themselves) instead of requiring the teacher
+  // to submit their own request first. Skips the pending state and every
+  // teacher-side guard (same-day cutoff, cooldown-after-rejection,
+  // one-pending-at-a-time) that only make sense for a teacher's own
+  // self-service request — an admin acting directly is the approval.
+  //
+  // Deliberately just creates a normal 'pending' leave_requests doc and
+  // then runs it straight through the exact same [approveLeave] pipeline
+  // used everywhere else (transactional status guard, resyncTeacherLeave-
+  // Exceptions, fixture creation, notifications) rather than duplicating
+  // any of that logic here — one source of truth for "what happens when a
+  // leave is approved".
+  // ---------------------------------------------------------------------
+  Future<String> adminMarkOnLeave({
+    required String teacherId,
+    required String teacherName,
+    required DateTime startDate,
+    required DateTime endDate,
+    required String adminId,
+    String reason = '',
+  }) async {
+    if (teacherId.isEmpty) {
+      throw Exception('A teacher must be selected.');
+    }
+    if (endDate.isBefore(startDate)) {
+      throw Exception('End date cannot be before start date');
+    }
+
+    final docRef = await _leaveRequests.add({
+      'teacherId': teacherId,
+      'teacherName': teacherName,
+      'startDate': Timestamp.fromDate(startDate),
+      'endDate': Timestamp.fromDate(endDate),
+      'reason': reason.trim().isEmpty ? 'Marked on leave by admin' : reason.trim(),
+      'status': 'pending',
+      'createdAt': FieldValue.serverTimestamp(),
+      'createdByAdmin': true,
+      'markedByAdminId': adminId,
+      'approvedAt': null,
+      'rejectedAt': null,
+      'approvedBy': null,
+      'rejectionReason': null,
+    });
+
+    await approveLeave(
+      leaveRequestId: docRef.id,
+      adminId: adminId,
+      adminComment: 'Marked on leave directly by admin',
+    );
+
+    return docRef.id;
+  }
+
   String _formatDate(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 

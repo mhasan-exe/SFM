@@ -5,6 +5,8 @@ import 'package:intl/intl.dart';
 
 import '../../../core/services/leave_service.dart';
 import '../../../core/services/timetable_service.dart';
+import '../../../core/services/user_service.dart';
+import '../../../models/user_model.dart';
 
 /// Admin leave requests — rebuilt deliberately simple after the previous
 /// tabbed version kept breaking. One unfiltered stream of the whole
@@ -21,8 +23,10 @@ class AdminLeaveManagementPage extends StatefulWidget {
 
 class _AdminLeaveManagementPageState extends State<AdminLeaveManagementPage> {
   final _leaveService = LeaveService();
+  final _userService = UserService();
   final _dateFmt = DateFormat('MMM d, yyyy');
   final Set<String> _busyIds = {};
+  bool _markingLeave = false;
 
   Color _statusColor(String status) {
     switch (status) {
@@ -138,11 +142,188 @@ class _AdminLeaveManagementPageState extends State<AdminLeaveManagementPage> {
     }
   }
 
+  Future<void> _openMarkOnLeaveDialog() async {
+    final teachers = await _userService.getAllTeachers();
+    // Temp/placeholder profiles never actually attend, so marking one "on
+    // leave" wouldn't mean anything — keep the picker to real teachers.
+    final realTeachers = teachers.where((t) => !t.isTemporary).toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+
+    if (!mounted) return;
+    if (realTeachers.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No teachers found to mark on leave.')),
+      );
+      return;
+    }
+
+    UserModel? selectedTeacher = realTeachers.first;
+    DateTime startDate = DateTime.now();
+    DateTime endDate = DateTime.now();
+    final reasonController = TextEditingController();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          Future<void> pickDate({required bool isStart}) async {
+            final picked = await showDatePicker(
+              context: ctx,
+              initialDate: isStart ? startDate : endDate,
+              firstDate: DateTime.now().subtract(const Duration(days: 1)),
+              lastDate: DateTime.now().add(const Duration(days: 365)),
+            );
+            if (picked == null) return;
+            setDialogState(() {
+              if (isStart) {
+                startDate = picked;
+                if (endDate.isBefore(startDate)) endDate = startDate;
+              } else {
+                endDate = picked;
+              }
+            });
+          }
+
+          return AlertDialog(
+            backgroundColor: const Color(0xFF161616),
+            title: const Text('Mark teacher on leave', style: TextStyle(color: Colors.white)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  DropdownButtonFormField<UserModel>(
+                    initialValue: selectedTeacher,
+                    dropdownColor: const Color(0xFF161616),
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'Teacher',
+                      labelStyle: TextStyle(color: Colors.white60),
+                    ),
+                    items: realTeachers
+                        .map((t) => DropdownMenuItem(value: t, child: Text(t.name)))
+                        .toList(),
+                    onChanged: (v) => setDialogState(() => selectedTeacher = v),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => pickDate(isStart: true),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white70,
+                            side: const BorderSide(color: Colors.white24),
+                          ),
+                          child: Text('From: ${_dateFmt.format(startDate)}'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => pickDate(isStart: false),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white70,
+                            side: const BorderSide(color: Colors.white24),
+                          ),
+                          child: Text('To: ${_dateFmt.format(endDate)}'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: reasonController,
+                    maxLines: 2,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      hintText: 'Reason (optional)',
+                      hintStyle: TextStyle(color: Colors.white38),
+                      enabledBorder: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4ADE80)),
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Mark on leave'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (confirmed != true || selectedTeacher == null || !mounted) return;
+
+    setState(() => _markingLeave = true);
+    try {
+      await _leaveService.adminMarkOnLeave(
+        teacherId: selectedTeacher!.uid,
+        teacherName: selectedTeacher!.name,
+        startDate: startDate,
+        endDate: endDate,
+        adminId: FirebaseAuth.instance.currentUser?.uid ?? 'unknown_admin',
+        reason: reasonController.text.trim(),
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${selectedTeacher!.name} marked on leave.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not mark leave: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _markingLeave = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
       color: const Color(0xFF0B0B0B),
-      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: ElevatedButton.icon(
+                onPressed: _markingLeave ? null : _openMarkOnLeaveDialog,
+                icon: _markingLeave
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                      )
+                    : const Icon(Icons.event_busy, size: 18),
+                label: const Text('Mark teacher on leave'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFBBF24),
+                  foregroundColor: Colors.black,
+                ),
+              ),
+            ),
+          ),
+          Expanded(child: _buildLeaveList()),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLeaveList() {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         // Deliberately no .where()/.orderBy() — a single unfiltered listen
         // on the whole collection needs zero Firestore composite indexes
         // and is unambiguous for security rules to evaluate.
@@ -327,7 +508,6 @@ class _AdminLeaveManagementPageState extends State<AdminLeaveManagementPage> {
             },
           );
         },
-      ),
-    );
+      );
   }
 }

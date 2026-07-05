@@ -25,6 +25,7 @@ import 'pages/admin_break_duty_page.dart';
 import 'pages/admin_config_page.dart';
 import 'pages/admin_presets_page.dart';
 import 'pages/admin_time_profile_page.dart';
+import 'pages/admin_temp_profiles_page.dart';
 // Bento UI helpers (future migration of remaining widgets)
 
 import 'widgets/admin_dashboard_analytics.dart';
@@ -593,6 +594,7 @@ class _AdminScreenState extends State<AdminScreen> {
       'Announcements',
       'Presets',
       'Settings',
+      'Temp Profiles',
     ];
 
     final icons = [
@@ -606,6 +608,7 @@ class _AdminScreenState extends State<AdminScreen> {
       Icons.campaign_outlined,
       Icons.save_outlined,
       Icons.settings_outlined,
+      Icons.person_search,
     ];
 
     return Container(
@@ -672,6 +675,12 @@ class _AdminScreenState extends State<AdminScreen> {
                             if (index == 9) {
                               Navigator.of(context).push(
                                 MaterialPageRoute(builder: (_) => const AdminConfigPage()),
+                              );
+                              return;
+                            }
+                            if (index == 10) {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(builder: (_) => const AdminTempProfilesPage()),
                               );
                               return;
                             }

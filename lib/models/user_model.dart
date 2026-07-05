@@ -11,6 +11,17 @@ class UserModel {
   final String? photoUrl;
   final String? bio;
 
+  /// True for a temporary/placeholder teacher profile created by an admin
+  /// (a stand-in for a not-yet-hired or not-yet-onboarded teacher, or a
+  /// substitute holding a departed teacher's schedule). A temp profile has
+  /// `role == 'teacher'` (so it still shows up in every existing
+  /// teacher-picker used to build the weekly timetable) but can never
+  /// actually be assigned/claim a cover fixture itself — see
+  /// TempProfileService for the full lifecycle. Defaults to false so every
+  /// existing user document (which has no such field) round-trips exactly
+  /// as before.
+  final bool isTemporary;
+
   UserModel({
     required this.uid,
     required this.name,
@@ -21,6 +32,7 @@ class UserModel {
     required this.fixtureUnits,
     this.photoUrl,
     this.bio,
+    this.isTemporary = false,
   });
 
   Map<String, dynamic> toMap() {
@@ -34,6 +46,7 @@ class UserModel {
       'fixtureUnits': fixtureUnits,
       'photoUrl': photoUrl,
       'bio': bio,
+      'isTemporary': isTemporary,
     };
   }
 
@@ -50,6 +63,7 @@ class UserModel {
       fixtureUnits: map['fixtureUnits'] ?? 0,
       photoUrl: map['photoUrl'],
       bio: map['bio'],
+      isTemporary: map['isTemporary'] as bool? ?? false,
     );
   }
 }

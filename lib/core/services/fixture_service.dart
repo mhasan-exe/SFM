@@ -92,6 +92,12 @@ class FixtureService {
         // id (weekly_timetables doc id), never a daily_timetables id —
         // that collection no longer exists.
         'sourceDailySlotId': sourceSlotId,
+        // Marks a fixture as originating from a temporary profile's
+        // perpetually-open slot rather than a real teacher's approved
+        // leave. autoAssignNearStartFixtures() checks this to decide
+        // whether it's allowed to silently auto-pick a covering teacher —
+        // see AdminConfigService.getAutoAssignTempProfileFixtures.
+        'isTempProfileFixture': slot['isTempProfileFixture'] == true,
       }, SetOptions(merge: true));
     }
 
@@ -400,6 +406,9 @@ class FixtureService {
       throw Exception('Teacher not found');
     }
     final user = userDoc.data()!;
+    if (user['isTemporary'] == true) {
+      throw Exception('A temporary profile cannot claim cover — assign a real teacher instead.');
+    }
     final defaultUnits = await _livePermanentUnits(teacherId);
     final fixtureUnits = user['fixtureUnits'] as int? ?? 0;
     final maxUnits = await _adminConfig.getMaxUnitsPerTeacher();
@@ -568,6 +577,9 @@ class FixtureService {
 
     final userDoc = await userRef.get();
     if (!userDoc.exists) throw Exception('Teacher not found.');
+    if (userDoc.data()?['isTemporary'] == true) {
+      throw Exception('A temporary profile cannot be assigned cover — assign a real teacher instead.');
+    }
     final defaultUnits = await _livePermanentUnits(teacherId);
     final maxUnits = await _adminConfig.getMaxUnitsPerTeacher();
     // The "wait for the claim window to close" rule only exists to protect
@@ -1057,6 +1069,7 @@ class FixtureService {
     final candidates = <Map<String, dynamic>>[];
     for (final doc in usersSnap.docs) {
       final data = doc.data();
+      if (data['isTemporary'] == true) continue;
       if (busyTeacherIds.contains(doc.id) || onLeaveIds.contains(doc.id)) continue;
       final defaultUnits = livePermanentUnits[doc.id] ?? 0;
       final fixtureUnits = (data['fixtureUnits'] as num?)?.toInt() ?? 0;
@@ -1082,6 +1095,8 @@ class FixtureService {
   /// still relies on [escalateUnclaimedFixtures]) if nobody qualifies.
   Future<int> autoAssignNearStartFixtures() async {
     final autoAssignMinutes = await _adminConfig.getFixtureAutoAssignMinutes();
+    final autoAssignTempProfileFixtures =
+        await _adminConfig.getAutoAssignTempProfileFixtures();
     final now = DateTime.now();
 
     final snapshot = await _fixtures
@@ -1093,6 +1108,15 @@ class FixtureService {
     for (final doc in snapshot.docs) {
       final data = doc.data();
       final fixture = FixtureModel.fromMap(doc.id, data);
+
+      // A temp profile's units are always open for cover, but never
+      // silently auto-picked unless an admin has explicitly turned that
+      // on — see AdminConfigService.getAutoAssignTempProfileFixtures.
+      // They still surface via escalateUnclaimedFixtures for manual
+      // assignment either way.
+      if (data['isTempProfileFixture'] == true && !autoAssignTempProfileFixtures) {
+        continue;
+      }
 
       final startDateTime = _actualStartDateTime(fixture, now);
       if (startDateTime == null) continue;
@@ -1214,6 +1238,9 @@ class FixtureService {
     final recipientDoc = await recipientRef.get();
     if (!recipientDoc.exists) throw Exception('Recipient teacher not found.');
     final recipientData = recipientDoc.data()!;
+    if (recipientData['isTemporary'] == true) {
+      throw Exception('A temporary profile cannot receive cover — hand it off to a real teacher instead.');
+    }
     final recipientName = (recipientData['name'] as String?)?.isNotEmpty == true
         ? recipientData['name'] as String
         : (recipientData['email'] as String? ?? 'Teacher');

@@ -310,6 +310,27 @@ class AdminConfigService {
     return settings?['allowQuotaOverride'] as bool? ?? true;
   }
 
+  /// Whether the periodic auto-assign sweep (autoAssignNearStartFixtures) is
+  /// allowed to pick a covering teacher for fixtures generated from a
+  /// temporary profile's slots. Defaults to FALSE: a temp profile's units
+  /// are always open in the marketplace/admin fixture list for someone to
+  /// claim or be manually assigned, but the system will never silently
+  /// auto-pick someone for them until an admin explicitly turns this on
+  /// (Admin > Temp Profiles). Manual admin assignment and teacher
+  /// self-claim are never affected by this toggle — it only gates the
+  /// unattended auto-assign sweep.
+  Future<bool> getAutoAssignTempProfileFixtures() async {
+    final settings = await getSystemSettings();
+    return settings?['autoAssignTempProfileFixtures'] as bool? ?? false;
+  }
+
+  Future<void> setAutoAssignTempProfileFixtures(bool enabled) async {
+    await _configs.doc('system_settings').set({
+      'autoAssignTempProfileFixtures': enabled,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
   /// Whether unit 1 of every working day is locked to the class's
   /// configured class teacher. Defaults to true (the school's normal
   /// rule). Admins can still bypass this per-assignment with an explicit

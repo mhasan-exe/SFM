@@ -317,6 +317,10 @@ class UserService {
 
     for (final doc in snapshot.docs) {
       final user = UserModel.fromMap(doc.data());
+      // A temp/placeholder profile can never actually show up to cover a
+      // class — it must never be offered as an "available" teacher for
+      // fixture claim/assignment purposes.
+      if (user.isTemporary) continue;
       final workload = (liveUnits[user.uid] ?? 0) + user.fixtureUnits;
 
       if (workload < maxUnits) {
