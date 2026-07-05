@@ -7,6 +7,7 @@ import 'clash_handling_mode.dart';
 import 'timetable_clash_outcome.dart';
 import 'audit_log_service.dart';
 import 'notification_service.dart';
+import 'temp_cover_sync.dart';
 
 import '../../models/class_model.dart';
 import '../../models/timetable_slot_model.dart';
@@ -310,6 +311,26 @@ class TimetableService {
     } catch (_) {
       // Best-effort: never let a reconciliation hiccup roll back an
       // assignment that already committed.
+    }
+
+    // If the new occupant is a temp/placeholder profile, its slots are
+    // supposed to be perpetually open for cover — but that has to be
+    // materialized as real documents (there's no such thing as an
+    // "infinite" fixture). This is what makes building a temp profile's
+    // schedule directly in the normal grid, one slot at a time, "just
+    // work": every assignment here immediately opens that profile's
+    // rolling cover window, with no separate admin step required. Safe
+    // and cheap to call on every assignment — syncTempProfileCoverWindow
+    // is idempotent and a no-op for a slot that isn't a temp profile's.
+    try {
+      final teacherDoc = await _firestore.collection('users').doc(teacherId).get();
+      if (teacherDoc.data()?['isTemporary'] == true) {
+        await syncTempProfileCoverWindow(teacherId);
+      }
+    } catch (_) {
+      // Best-effort: a hiccup here must never roll back the assignment
+      // that already committed — worst case, the next manual/opportunistic
+      // resync catches it.
     }
   }
 

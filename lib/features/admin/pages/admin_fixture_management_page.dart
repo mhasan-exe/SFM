@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../../../core/services/admin_config_service.dart';
 import '../../../core/services/fixture_service.dart';
@@ -9,6 +10,7 @@ import '../../../core/services/user_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_background.dart';
 import '../../../core/widgets/glass_card.dart';
+import '../../../core/widgets/week_navigator_bar.dart';
 import '../../../models/fixture_model.dart';
 
 class AdminFixtureManagementPage extends StatefulWidget {
@@ -28,6 +30,14 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
   Timer? _escalationTimer;
   bool _resyncing = false;
   late final Stream<bool> _marketplaceEnabledStream;
+
+  // Which week's fixtures the list below shows. Every fixture is already
+  // tied to a specific class date (see FixtureModel), but before this
+  // there was no way to browse by date at all — just an unfiltered,
+  // paginated dump of every fixture that ever existed at a given status.
+  // Defaults to the current week so nothing changes for anyone who
+  // doesn't touch the navigator.
+  DateTime _selectedDate = DateTime.now();
 
   void _selectTab(int index) {
     setState(() {
@@ -376,6 +386,18 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
     final claimedByName = fixture['claimedByName']?.toString();
     final assignedTeacherName = fixture['assignedTeacherName']?.toString();
 
+    // The day name alone ("Monday") doesn't say WHICH Monday — and a
+    // fixture is tied to one specific calendar date, not a recurring
+    // weekly slot. Format the actual `date` field ('YYYY-MM-DD') into
+    // something readable; fall back to just the day name for the rare
+    // legacy pattern-only fixture that has no explicit date at all.
+    final rawDate = fixture['date']?.toString() ?? '';
+    String dateDisplay = day;
+    if (rawDate.isNotEmpty) {
+      final parsed = DateTime.tryParse(rawDate);
+      dateDisplay = parsed != null ? '$day, ${DateFormat('MMM d, yyyy').format(parsed)}' : day;
+    }
+
     return GlassCard(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -409,9 +431,11 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
               children: [
                 const Icon(Icons.calendar_today, size: 18),
                 const SizedBox(width: 8),
-                Text(
-                  '$day - Unit $unit',
-                  style: const TextStyle(fontSize: 14),
+                Expanded(
+                  child: Text(
+                    '$dateDisplay - Unit $unit',
+                    style: const TextStyle(fontSize: 14),
+                  ),
                 ),
               ],
             ),
@@ -613,6 +637,16 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
                 );
               },
             ),
+            Padding(
+              padding: AppTheme.pagePadding(context),
+              child: WeekNavigatorBar(
+                selectedDate: _selectedDate,
+                onDateChanged: (d) => setState(() {
+                  _selectedDate = d;
+                  _page = 0;
+                }),
+              ),
+            ),
             Expanded(
               child: SingleChildScrollView(
                 padding: AppTheme.pagePadding(context),
@@ -683,10 +717,27 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
         status = 'available';
     }
 
+    // Week-scoped instead of "every fixture at this status, ever" — see
+    // _selectedDate's doc comment. Firestore stores each fixture's date
+    // as a 'YYYY-MM-DD' string, which sorts identically to chronological
+    // order, so a plain range query is exact.
+    //
+    // NOTE: this combination (equality on `status` + range on `date`)
+    // needs a composite Firestore index — Firebase will show a direct
+    // "create index" link in the console/logs the first time this runs
+    // if it isn't already there.
+    final weekDates = WeekNavigatorBar.datesInWeek(_selectedDate);
+    String dateKey(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final startKey = dateKey(weekDates.first);
+    final endKey = dateKey(weekDates.last);
+
     return StreamBuilder<QuerySnapshot>(
       stream: FirebaseFirestore.instance
           .collection('fixtures')
           .where('status', isEqualTo: status)
+          .where('date', isGreaterThanOrEqualTo: startKey)
+          .where('date', isLessThanOrEqualTo: endKey)
           .snapshots(),
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
@@ -697,7 +748,7 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
 
         if (fixtures.isEmpty) {
           return Center(
-            child: Text('No $status fixtures'),
+            child: Text('No $status fixtures this week'),
           );
         }
 

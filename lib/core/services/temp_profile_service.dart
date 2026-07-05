@@ -1,10 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-import '../utils/timetable_constants.dart';
 import '../../models/user_model.dart';
 import 'timetable_service.dart';
-import 'fixture_service.dart';
 import 'notification_service.dart';
+import 'temp_cover_sync.dart';
 
 /// Temporary / placeholder teacher profiles.
 ///
@@ -324,87 +323,8 @@ class TempProfileService {
   Future<List<Map<String, dynamic>>> resyncTempProfileFixtures(
     String tempId, {
     int horizonDays = 14,
-  }) async {
-    if (tempId.isEmpty) return const [];
-
-    final tempDoc = await _users.doc(tempId).get();
-    if (!tempDoc.exists) return const [];
-    final tempName = (tempDoc.data()?['name'] as String?) ?? 'Temporary profile';
-
-    final opened = <Map<String, dynamic>>[];
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final horizon = today.add(Duration(days: horizonDays));
-
-    final weeklySnap = await _weekly.where('teacherId', isEqualTo: tempId).get();
-
-    final stillValidIds = <String>{};
-
-    for (final slotDoc in weeklySnap.docs) {
-      final slot = slotDoc.data();
-      final day = slot['day'] as String? ?? '';
-      if (day.isEmpty) continue;
-
-      var cursor = today;
-      while (!cursor.isAfter(horizon)) {
-        if (dayNameForDate(cursor) == day) {
-          final dateKey = _timetableService.dateKeyFor(cursor);
-          final id = _timetableService.exceptionId(slotDoc.id, dateKey);
-          stillValidIds.add(id);
-
-          final existing = await _exceptions.doc(id).get();
-          final existingType = existing.data()?['type'] as String?;
-          // Never stomp a date that's already progressed past a bare
-          // vacancy — someone has claimed it, been assigned it, or
-          // exchanged into it.
-          if (existingType == 'fixture_assigned' || existingType == 'exchange') {
-            cursor = cursor.add(const Duration(days: 1));
-            continue;
-          }
-
-          await _exceptions.doc(id).set({
-            'slotId': slotDoc.id,
-            'classId': slot['classId'],
-            'className': slot['className'],
-            'day': day,
-            'unit': slot['unit'],
-            'startTime': slot['startTime'],
-            'endTime': slot['endTime'],
-            'date': dateKey,
-            'type': 'temp_cover',
-            'teacherId': '',
-            'teacherName': '',
-            'originalTeacherId': tempId,
-            'originalTeacherName': tempName,
-            'sourceId': '',
-            'updatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
-
-          opened.add({
-            'classId': slot['classId'],
-            'className': slot['className'],
-            'day': day,
-            'unit': slot['unit'],
-            'startTime': slot['startTime'],
-            'endTime': slot['endTime'],
-            'date': dateKey,
-            'absentTeacherId': tempId,
-            'sourceDailySlotId': slotDoc.id,
-            'isTempProfileFixture': true,
-          });
-        }
-        cursor = cursor.add(const Duration(days: 1));
-      }
-    }
-
-    if (opened.isNotEmpty) {
-      await FixtureService().createFixturesForSlots(uncoveredSlots: opened);
-    }
-
-    await _cleanupTempCoverExceptions(tempId, keepSlotIds: stillValidIds);
-
-    return opened;
-  }
+  }) =>
+      syncTempProfileCoverWindow(tempId, horizonDays: horizonDays);
 
   /// Refreshes the rolling cover window for EVERY temp profile in one
   /// pass — convenient for a single "Resync all temp profiles" admin

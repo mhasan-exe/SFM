@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../../../core/services/leave_service.dart';
 import '../../../core/services/timetable_service.dart';
 import '../../../core/services/user_service.dart';
+import '../../../core/widgets/week_navigator_bar.dart';
 import '../../../models/user_model.dart';
 
 /// Admin leave requests — rebuilt deliberately simple after the previous
@@ -27,6 +28,12 @@ class _AdminLeaveManagementPageState extends State<AdminLeaveManagementPage> {
   final _dateFmt = DateFormat('MMM d, yyyy');
   final Set<String> _busyIds = {};
   bool _markingLeave = false;
+
+  // Same week-scoped browsing as Fixtures/Timetables — filters the list
+  // below to leave requests whose [startDate, endDate] range overlaps the
+  // selected week, instead of always showing every request ever made.
+  // Defaults to the current week.
+  DateTime _selectedDate = DateTime.now();
 
   Color _statusColor(String status) {
     switch (status) {
@@ -316,6 +323,13 @@ class _AdminLeaveManagementPageState extends State<AdminLeaveManagementPage> {
               ),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: WeekNavigatorBar(
+              selectedDate: _selectedDate,
+              onDateChanged: (d) => setState(() => _selectedDate = d),
+            ),
+          ),
           Expanded(child: _buildLeaveList()),
         ],
       ),
@@ -346,7 +360,20 @@ class _AdminLeaveManagementPageState extends State<AdminLeaveManagementPage> {
             return const Center(child: CircularProgressIndicator(color: Colors.white));
           }
 
-          final docs = [...snapshot.data!.docs];
+          final weekDates = WeekNavigatorBar.datesInWeek(_selectedDate);
+          final weekStart = weekDates.first;
+          final weekEnd = weekDates.last.add(const Duration(hours: 23, minutes: 59, seconds: 59));
+
+          final docs = [...snapshot.data!.docs].where((d) {
+            final data = d.data();
+            final start = (data['startDate'] as Timestamp?)?.toDate();
+            final end = (data['endDate'] as Timestamp?)?.toDate();
+            if (start == null || end == null) return false;
+            // Overlap test: the leave's own range touches the selected
+            // week at all, not just requests that started within it — a
+            // 3-week leave should still show up in its middle week.
+            return !start.isAfter(weekEnd) && !end.isBefore(weekStart);
+          }).toList();
           docs.sort((a, b) {
             final ta = a.data()['createdAt'];
             final tb = b.data()['createdAt'];
@@ -358,7 +385,7 @@ class _AdminLeaveManagementPageState extends State<AdminLeaveManagementPage> {
           if (docs.isEmpty) {
             return const Center(
               child: Text(
-                'No leave requests yet.',
+                'No leave requests overlap this week.',
                 style: TextStyle(color: Colors.white60, fontSize: 16),
               ),
             );

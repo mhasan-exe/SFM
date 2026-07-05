@@ -3,6 +3,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
+import 'package:intl/intl.dart';
 
 import '../../../core/services/admin_config_service.dart';
 import '../../../core/services/admin_service.dart';
@@ -12,6 +13,7 @@ import '../../../core/services/timetable_service.dart';
 import '../../../core/utils/timetable_generator.dart';
 import '../../../core/widgets/app_background.dart';
 import '../../../core/widgets/glass_card.dart';
+import '../../../core/widgets/week_navigator_bar.dart';
 import '../../../models/class_model.dart';
 import '../../../models/time_profile_model.dart';
 import '../../../models/timetable_slot_model.dart';
@@ -78,6 +80,19 @@ class _AdminTimetablePageState extends State<AdminTimetablePage> {
   bool _showQuotaConfigure = false;
   bool _savingQuotas = false;
   String _teacherSearch = '';
+
+  // The date the grid's per-day exception overlay is computed for. Only
+  // the WEEK containing this date matters for what's displayed — picking
+  // any date jumps the whole grid to that date's week, and the app never
+  // has a reason to show anything finer-grained than a day within a week
+  // here. Defaults to today so nothing changes for anyone who never
+  // touches the new week navigator.
+  DateTime _selectedDate = DateTime.now();
+  // When on, cells whose effective (post-exception) teacher differs from
+  // the permanent weekly-pattern teacher also show that original name —
+  // e.g. a cell reading "Ahmed (covering)" additionally shows "Originally:
+  // Sara" underneath, instead of only ever showing whoever's covering.
+  bool _showOriginal = false;
 
   final List<ClassTeacherAssignment> _quotaTeachers = [];
 
@@ -288,6 +303,17 @@ class _AdminTimetablePageState extends State<AdminTimetablePage> {
                 ),
 
                 Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: WeekNavigatorBar(
+                    selectedDate: _selectedDate,
+                    onDateChanged: (d) => setState(() => _selectedDate = d),
+                    weekLength: 6,
+                    showOriginal: _showOriginal,
+                    onShowOriginalChanged: (v) => setState(() => _showOriginal = v),
+                  ),
+                ),
+
+                Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                   child: GlassCard(
                     child: Padding(
@@ -296,7 +322,7 @@ class _AdminTimetablePageState extends State<AdminTimetablePage> {
                         vertical: 10,
                       ),
                       child: Text(
-                        'This is the permanent weekly schedule — drag-and-drop edits apply to every week. A cell showing "On leave today" or "Covering today" is today\'s exception only; the permanent assignment underneath is unchanged unless you edit it here.',
+                        'This is the permanent weekly schedule — drag-and-drop edits apply to every week. A cell showing "On leave" or "Covering" reflects the selected week\'s actual exceptions for that day; the permanent assignment underneath is unchanged unless you edit it here.',
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
                     ),
@@ -588,6 +614,8 @@ class _AdminTimetablePageState extends State<AdminTimetablePage> {
                 Animate(
                   child: _TimetableGridView(
                     classId: widget.classId,
+                    selectedDate: _selectedDate,
+                    showOriginal: _showOriginal,
                   ),
                 ).fadeIn(duration: 250.ms).slideY(begin: 0.05, end: 0),
                 ],
@@ -723,24 +751,34 @@ class _DraggableTeacherRoster extends StatelessWidget {
 
 class _TimetableGridView extends StatelessWidget {
   final String classId;
+  final DateTime selectedDate;
+  final bool showOriginal;
 
   const _TimetableGridView({
     required this.classId,
+    required this.selectedDate,
+    required this.showOriginal,
   });
 
   @override
   Widget build(BuildContext context) {
     return _GridBuilder(
       classId: classId,
+      selectedDate: selectedDate,
+      showOriginal: showOriginal,
     );
   }
 }
 
 class _GridBuilder extends StatefulWidget {
   final String classId;
+  final DateTime selectedDate;
+  final bool showOriginal;
 
   const _GridBuilder({
     required this.classId,
+    required this.selectedDate,
+    required this.showOriginal,
   });
 
   @override
@@ -773,25 +811,30 @@ class _GridBuilderState extends State<_GridBuilder> {
   }
 
   /// Edits always go straight to `weekly_timetables` — that part never
-  /// changed and there's still no date picker. But the grid you SEE needs
-  /// to reflect reality: if a slot's assigned teacher has approved leave
-  /// today, it should show as open/vacant *today*, automatically, with no
-  /// button to press and no mode to switch into. So this merges the
-  /// permanent weekly pattern with whatever `timetable_exceptions` exist
-  /// for today's date — recomputed live, every time either stream updates.
-  /// Tomorrow this automatically shows tomorrow's reality once today
-  /// becomes yesterday; there's nothing to remember to refresh.
+  /// changed. But the grid you SEE needs to reflect reality for whichever
+  /// week is selected: if a slot's assigned teacher has approved leave on
+  /// one of that week's dates, it should show as open/vacant *for that
+  /// date*, automatically, with no button to press and no mode to switch
+  /// into. So this merges the permanent weekly pattern with whatever
+  /// `timetable_exceptions` exist across all 6 of the selected week's
+  /// dates — recomputed live, every time either stream updates or a new
+  /// week is picked. `originalTeacherName` is preserved on every merged
+  /// slot (see TimetableSlotModel) so the "Show original" toggle always
+  /// has something to fall back on, even for slots with no exception.
   Stream<List<TimetableSlotModel>> _buildStream() {
-    final todayKey = _timetable.dateKeyFor(DateTime.now());
+    final weekDates = WeekNavigatorBar.datesInWeek(widget.selectedDate, length: 6);
+    final dateKeys = weekDates.map(_timetable.dateKeyFor).toList();
 
     final weekly = FirebaseFirestore.instance
         .collection('weekly_timetables')
         .where('classId', isEqualTo: widget.classId)
         .snapshots();
-    final exceptionsToday = FirebaseFirestore.instance
+    // Firestore's whereIn supports up to 10 values; 6 dates (one 6-day
+    // week) is always well within that.
+    final exceptionsThisWeek = FirebaseFirestore.instance
         .collection('timetable_exceptions')
         .where('classId', isEqualTo: widget.classId)
-        .where('date', isEqualTo: todayKey)
+        .where('date', whereIn: dateKeys)
         .snapshots();
 
     return Stream.multi((sink) {
@@ -799,6 +842,11 @@ class _GridBuilderState extends State<_GridBuilder> {
       List<QueryDocumentSnapshot<Map<String, dynamic>>> excDocs = [];
 
       void emit() {
+        // Safe to key purely by slotId: within any single week, a given
+        // weekly slot (which is pinned to one specific day-of-week) can
+        // only ever line up with exactly one of that week's 6 concrete
+        // dates, so there's never more than one exception per slotId in
+        // this set.
         final excBySlotId = <String, Map<String, dynamic>>{};
         for (final d in excDocs) {
           final data = d.data();
@@ -812,6 +860,7 @@ class _GridBuilderState extends State<_GridBuilder> {
             teacherId: (exc['teacherId'] as String?) ?? '',
             teacherName: (exc['teacherName'] as String?) ?? '',
             type: (exc['type'] as String?) ?? base.type,
+            originalTeacherName: base.teacherName,
           );
         }).toList();
         sink.add(merged);
@@ -821,7 +870,7 @@ class _GridBuilderState extends State<_GridBuilder> {
         weeklyDocs = snap.docs;
         emit();
       }, onError: sink.addError);
-      final s2 = exceptionsToday.listen((snap) {
+      final s2 = exceptionsThisWeek.listen((snap) {
         excDocs = snap.docs;
         emit();
       }, onError: sink.addError);
@@ -843,6 +892,8 @@ class _GridBuilderState extends State<_GridBuilder> {
       'Friday',
       'Saturday',
     ];
+    final weekDates = WeekNavigatorBar.datesInWeek(widget.selectedDate, length: 6);
+    final dateFmt = DateFormat('MMM d');
 
     return StreamBuilder<List<TimetableSlotModel>>(
       stream: _buildStream(),
@@ -997,6 +1048,7 @@ class _GridBuilderState extends State<_GridBuilder> {
                                   );
 
                                   final empty = slot.teacherName.trim().isEmpty;
+                                  final dateLabel = dateFmt.format(weekDates[dayIndex]);
                                   return SizedBox(
                                     width: unitColW,
                                     child: Padding(
@@ -1010,10 +1062,15 @@ class _GridBuilderState extends State<_GridBuilder> {
                                               startTime: slot.startTime,
                                               endTime: slot.endTime,
                                               isLeaveToday: slot.type == 'leave',
+                                              dateLabel: dateLabel,
+                                              showOriginal: widget.showOriginal,
+                                              originalTeacherName: slot.originalTeacherName,
                                             )
                                           : _SlotCell(
                                               slot: slot,
                                               classId: widget.classId,
+                                              dateLabel: dateLabel,
+                                              showOriginal: widget.showOriginal,
                                             ),
                                     ),
                                   );
@@ -1041,6 +1098,9 @@ class _EmptySlotCell extends StatelessWidget {
   final String startTime;
   final String endTime;
   final bool isLeaveToday;
+  final String dateLabel;
+  final bool showOriginal;
+  final String originalTeacherName;
 
   const _EmptySlotCell({
     required this.day,
@@ -1050,6 +1110,9 @@ class _EmptySlotCell extends StatelessWidget {
     this.startTime = '',
     this.endTime = '',
     this.isLeaveToday = false,
+    this.dateLabel = '',
+    this.showOriginal = false,
+    this.originalTeacherName = '',
   });
 
   Future<void> _assign(BuildContext context) async {
@@ -1230,7 +1293,9 @@ class _EmptySlotCell extends StatelessWidget {
                   Text(
                     isHovering
                         ? (isBusyHover ? 'Busy here' : 'Free')
-                        : (isLeaveToday ? 'On leave today' : 'Add teacher'),
+                        : (isLeaveToday
+                            ? (dateLabel.isEmpty ? 'On leave' : 'On leave $dateLabel')
+                            : 'Add teacher'),
                     style: TextStyle(
                       color: isLeaveToday && !isHovering
                           ? Colors.redAccent
@@ -1238,6 +1303,23 @@ class _EmptySlotCell extends StatelessWidget {
                       fontSize: 12,
                     ),
                   ),
+                  if (!isHovering &&
+                      isLeaveToday &&
+                      showOriginal &&
+                      originalTeacherName.trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        'Originally: $originalTeacherName',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.45),
+                          fontSize: 10.5,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    ),
                   // Only Friday needs this — its time is custom and can
                   // differ from the shared header row above (which always
                   // reflects the main Mon-Thu profile). Every other day's
@@ -1269,10 +1351,14 @@ class _EmptySlotCell extends StatelessWidget {
 class _SlotCell extends StatefulWidget {
   final TimetableSlotModel slot;
   final String classId;
+  final String dateLabel;
+  final bool showOriginal;
 
   const _SlotCell({
     required this.slot,
     required this.classId,
+    this.dateLabel = '',
+    this.showOriginal = false,
   });
 
   @override
@@ -1458,7 +1544,9 @@ class _SlotCellState extends State<_SlotCell> {
                   ? Text(
                       isHovering
                           ? (isBusyHover ? 'Busy' : 'Free')
-                          : (isTodayOverride ? 'On leave today' : '—'),
+                          : (isTodayOverride
+                              ? (widget.dateLabel.isEmpty ? 'On leave' : 'On leave ${widget.dateLabel}')
+                              : '—'),
                       style: TextStyle(
                         color: isHovering
                             ? (isBusyHover ? Colors.redAccent : Colors.greenAccent)
@@ -1479,7 +1567,7 @@ class _SlotCellState extends State<_SlotCell> {
                         const SizedBox(height: 2),
                         Text(
                           isTodayOverride
-                              ? 'Covering today'
+                              ? (widget.dateLabel.isEmpty ? 'Covering' : 'Covering ${widget.dateLabel}')
                               : '${widget.slot.startTime}${widget.slot.startTime.isEmpty ? '' : ' - '}${widget.slot.endTime}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1488,6 +1576,23 @@ class _SlotCellState extends State<_SlotCell> {
                             color: isTodayOverride ? Colors.orangeAccent : Colors.white70,
                           ),
                         ),
+                        if (widget.showOriginal &&
+                            isTodayOverride &&
+                            widget.slot.originalTeacherName.trim().isNotEmpty &&
+                            widget.slot.originalTeacherName != widget.slot.teacherName)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              'Originally: ${widget.slot.originalTeacherName}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontStyle: FontStyle.italic,
+                                color: Colors.white.withValues(alpha: 0.45),
+                              ),
+                            ),
+                          ),
                       ],
                     ),
             ),
@@ -1674,8 +1779,8 @@ class _SlotEditSheetState extends State<_SlotEditSheet> {
                 ),
                 child: Text(
                   empty
-                      ? 'This is today only — the teacher normally assigned here is on approved leave today. The permanent weekly assignment is unchanged.'
-                      : 'The name shown is today\'s cover/exchange, not the permanent assignment. Assigning a teacher below changes the PERMANENT weekly slot, not just today.',
+                      ? 'This is for this one date only — the teacher normally assigned here is on approved leave that date. The permanent weekly assignment is unchanged.'
+                      : 'The name shown is that date\'s cover/exchange, not the permanent assignment. Assigning a teacher below changes the PERMANENT weekly slot, not just this one date.',
                   style: const TextStyle(color: Colors.orangeAccent, fontSize: 12.5),
                 ),
               ),

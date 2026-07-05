@@ -267,9 +267,70 @@ class FixtureService {
   /// cache with a server-only read first), and overwrites any counter that
   /// has drifted from that truth — including resetting teachers back to 0
   /// who have no real claimed/assigned fixture behind their count at all.
+  ///
+  /// FIX: this used to count EVERY fixture doc still sitting at status
+  /// 'claimed'/'assigned', with no regard for when it happened. But
+  /// `fixtureUnits` is a WEEKLY quota — `AdminConfigService.
+  /// triggerWorkloadReset()` zeroes it out on a schedule for exactly that
+  /// reason. An admin-assigned fixture in particular never leaves status
+  /// 'assigned' on its own (expireFixtures() deliberately skips it — see
+  /// that method's comment), so a fixture from a month ago could still be
+  /// counted here. Hitting "Resync" any time after a reset would silently
+  /// undo it: a teacher correctly back at 0 for the new week would jump
+  /// back up because of fixtures from weeks they've already been credited
+  /// (or debited) for. Now each teacher only has fixtures counted whose
+  /// own `date` falls on/after the LATER of (a) their `lastResetAt` (the
+  /// real boundary a reset actually drew for them) and (b) the start of
+  /// the current week — so this can never reach further back than "since
+  /// the last reset" and never further back than "this week" even if a
+  /// reset has never run for that teacher. Fixtures with no `date` at all
+  /// (legacy pattern-only docs, not produced by the current flow — see
+  /// [_deterministicFixtureId]'s comment) can't be placed in a week at
+  /// all and are excluded rather than guessed at.
   Future<Map<String, dynamic>> resyncFixtureData() async {
     final fixturesSnap =
         await _fixtures.get(const GetOptions(source: Source.server));
+
+    final usersSnap = await FirebaseFirestore.instance
+        .collection('users')
+        .where('role', isEqualTo: 'teacher')
+        .get(const GetOptions(source: Source.server));
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    // Monday-start week, matching kAllDayNames/dayNameForDate's convention
+    // used everywhere else in the app.
+    final startOfThisWeek = today.subtract(Duration(days: today.weekday - 1));
+
+    final cutoffByTeacher = <String, DateTime>{};
+    for (final doc in usersSnap.docs) {
+      final lastResetAt = (doc.data()['lastResetAt'] as Timestamp?)?.toDate();
+      final lastResetDay = lastResetAt == null
+          ? null
+          : DateTime(lastResetAt.year, lastResetAt.month, lastResetAt.day);
+      cutoffByTeacher[doc.id] = (lastResetDay != null && lastResetDay.isAfter(startOfThisWeek))
+          ? lastResetDay
+          : startOfThisWeek;
+    }
+
+    DateTime? parseFixtureDate(String? dateStr) {
+      if (dateStr == null || dateStr.isEmpty) return null;
+      final parts = dateStr.split('-');
+      if (parts.length != 3) return null;
+      final y = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      final d = int.tryParse(parts[2]);
+      if (y == null || m == null || d == null) return null;
+      return DateTime(y, m, d);
+    }
+
+    bool countsForTeacher(String teacherId, String? dateStr) {
+      final fixtureDate = parseFixtureDate(dateStr);
+      if (fixtureDate == null) return false;
+      final cutoff = cutoffByTeacher[teacherId];
+      if (cutoff == null) return !fixtureDate.isBefore(startOfThisWeek);
+      return !fixtureDate.isBefore(cutoff);
+    }
 
     final claimedCounts = <String, int>{};
     final assignedCounts = <String, int>{};
@@ -277,23 +338,19 @@ class FixtureService {
     for (final doc in fixturesSnap.docs) {
       final data = doc.data();
       final status = data['status'] as String?;
+      final date = data['date'] as String?;
       if (status == 'claimed') {
         final claimedBy = data['claimedBy'] as String?;
-        if (claimedBy != null && claimedBy.isNotEmpty) {
+        if (claimedBy != null && claimedBy.isNotEmpty && countsForTeacher(claimedBy, date)) {
           claimedCounts[claimedBy] = (claimedCounts[claimedBy] ?? 0) + 1;
         }
       } else if (status == 'assigned') {
         final assignedTo = data['assignedTeacherId'] as String?;
-        if (assignedTo != null && assignedTo.isNotEmpty) {
+        if (assignedTo != null && assignedTo.isNotEmpty && countsForTeacher(assignedTo, date)) {
           assignedCounts[assignedTo] = (assignedCounts[assignedTo] ?? 0) + 1;
         }
       }
     }
-
-    final usersSnap = await FirebaseFirestore.instance
-        .collection('users')
-        .where('role', isEqualTo: 'teacher')
-        .get(const GetOptions(source: Source.server));
 
     final toFix = <DocumentReference<Map<String, dynamic>>, int>{};
     for (final doc in usersSnap.docs) {

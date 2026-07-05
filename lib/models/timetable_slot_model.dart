@@ -26,6 +26,15 @@ class TimetableSlotModel {
   /// override can be reverted and so fixtures know who is really absent).
   final String originalTeacherId;
 
+  /// The teacher NAME originally on this slot before any per-date exception
+  /// (leave, exchange, fixture cover) was merged in — i.e. `teacherName`
+  /// as it reads directly in `weekly_timetables`, unmodified. Equal to
+  /// [teacherName] whenever there's no exception in effect. Purely a
+  /// display convenience for the Timetable page's "Show original" toggle;
+  /// [originalTeacherId] above remains the source of truth used by the
+  /// actual scheduling logic.
+  final String originalTeacherName;
+
   TimetableSlotModel({
     required this.id,
     required this.classId,
@@ -38,7 +47,8 @@ class TimetableSlotModel {
     required this.teacherName,
     required this.type,
     required this.originalTeacherId,
-  });
+    String? originalTeacherName,
+  }) : originalTeacherName = originalTeacherName ?? teacherName;
 
   /// Whether a teacher is currently assigned to this slot.
   bool get isAssigned => teacherId.trim().isNotEmpty;
@@ -93,6 +103,7 @@ class TimetableSlotModel {
     String? teacherName,
     String? type,
     String? originalTeacherId,
+    String? originalTeacherName,
   }) {
     return TimetableSlotModel(
       id: id,
@@ -106,6 +117,15 @@ class TimetableSlotModel {
       teacherName: teacherName ?? this.teacherName,
       type: type ?? this.type,
       originalTeacherId: originalTeacherId ?? this.originalTeacherId,
+      // Deliberately NOT defaulted to `this.originalTeacherName` when the
+      // caller passes a new `teacherName` without an explicit
+      // `originalTeacherName` — falling through to the constructor's own
+      // `originalTeacherName ?? teacherName` default would otherwise
+      // silently overwrite a previously-preserved original name whenever
+      // only `teacherName` changes. Passing `this.originalTeacherName`
+      // explicitly here keeps it sticky unless a caller overrides it on
+      // purpose.
+      originalTeacherName: originalTeacherName ?? this.originalTeacherName,
     );
   }
 }

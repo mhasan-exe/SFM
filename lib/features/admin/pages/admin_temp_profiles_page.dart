@@ -28,6 +28,20 @@ class _AdminTempProfilesPageState extends State<AdminTempProfilesPage> {
   final Set<String> _busyIds = {};
   bool _resyncingAll = false;
 
+  @override
+  void initState() {
+    super.initState();
+    // Opportunistic: a temp profile's cover window is a rolling 14-day
+    // slide, not a one-time computation, so it needs to keep being
+    // pushed forward as time passes even if no admin ever touches this
+    // page's manual buttons. Firing it silently on open means it stays
+    // current as long as an admin opens this page every so often — no
+    // reminder or scheduled job needed. Deliberately silent (no
+    // snackbar/spinner tied to this call) since it's a background
+    // top-up, not a user-initiated action.
+    _tempService.resyncAllTempProfileFixtures();
+  }
+
   Future<void> _createProfile() async {
     final nameController = TextEditingController();
     List<UserModel> realTeachers = [];
