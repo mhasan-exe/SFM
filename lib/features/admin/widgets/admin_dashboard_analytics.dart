@@ -50,10 +50,20 @@ class AdminDashboardAnalytics extends StatelessWidget {
   }
 
   Future<int> _countFixtureRequests() async {
-    // Treat non-expired fixtures as requests.
+    // FIX: this used to be `where('status', isNotEqualTo: 'expired')`,
+    // which counts every fixture doc that was ever created and never
+    // reached status 'expired' — including 'cancelled' ones (a temp
+    // profile's rolling cover window cancels plenty of these as it
+    // slides forward, see TempProfileService) and 'assigned' ones, which
+    // never auto-expire on their own (see FixtureService.expireFixtures'
+    // comment). None of that resolves or ages out, so this metric could
+    // only ever grow for the entire life of the school year, becoming
+    // meaningless within weeks. "Fixture Requests" should mean "still
+    // needs attention right now" — that's 'available' (nobody's claimed
+    // it) and 'claimed' (claimed but not yet resolved to 'assigned').
     final snap = await FirebaseFirestore.instance
         .collection('fixtures')
-        .where('status', isNotEqualTo: 'expired')
+        .where('status', whereIn: ['available', 'claimed'])
         .count()
         .get();
     return snap.count ?? 0;

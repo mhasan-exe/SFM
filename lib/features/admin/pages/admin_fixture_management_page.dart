@@ -717,15 +717,17 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
         status = 'available';
     }
 
-    // Week-scoped instead of "every fixture at this status, ever" — see
-    // _selectedDate's doc comment. Firestore stores each fixture's date
-    // as a 'YYYY-MM-DD' string, which sorts identically to chronological
-    // order, so a plain range query is exact.
-    //
-    // NOTE: this combination (equality on `status` + range on `date`)
-    // needs a composite Firestore index — Firebase will show a direct
-    // "create index" link in the console/logs the first time this runs
-    // if it isn't already there.
+    // FIX: this used to add .where('date', range) on top of the status
+    // equality filter — that combination needs a composite Firestore
+    // index that doesn't exist yet. Firestore rejects the query outright
+    // when the index is missing, but the StreamBuilder below only checked
+    // `!snapshot.hasData` to decide whether to show the spinner — never
+    // `snapshot.hasError` — so a rejected query just never emits data and
+    // the page spins forever with no error shown at all. Same status
+    // query as before (no new index required), filtered down to the
+    // selected week CLIENT-SIDE instead. Also added real error handling
+    // below so if a query ever does fail for another reason, it shows an
+    // actual message instead of spinning indefinitely.
     final weekDates = WeekNavigatorBar.datesInWeek(_selectedDate);
     String dateKey(DateTime d) =>
         '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -736,15 +738,28 @@ class _AdminFixtureManagementPageState extends State<AdminFixtureManagementPage>
       stream: FirebaseFirestore.instance
           .collection('fixtures')
           .where('status', isEqualTo: status)
-          .where('date', isGreaterThanOrEqualTo: startKey)
-          .where('date', isLessThanOrEqualTo: endKey)
           .snapshots(),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Could not load fixtures: ${snapshot.error}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          );
+        }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
 
-        final fixtures = snapshot.data!.docs;
+        final fixtures = snapshot.data!.docs.where((d) {
+          final date = (d.data() as Map)['date'] as String? ?? '';
+          return date.isNotEmpty && date.compareTo(startKey) >= 0 && date.compareTo(endKey) <= 0;
+        }).toList();
 
         if (fixtures.isEmpty) {
           return Center(

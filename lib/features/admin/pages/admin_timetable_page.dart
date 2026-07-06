@@ -823,18 +823,24 @@ class _GridBuilderState extends State<_GridBuilder> {
   /// has something to fall back on, even for slots with no exception.
   Stream<List<TimetableSlotModel>> _buildStream() {
     final weekDates = WeekNavigatorBar.datesInWeek(widget.selectedDate, length: 6);
-    final dateKeys = weekDates.map(_timetable.dateKeyFor).toList();
+    final dateKeys = weekDates.map(_timetable.dateKeyFor).toSet();
 
     final weekly = FirebaseFirestore.instance
         .collection('weekly_timetables')
         .where('classId', isEqualTo: widget.classId)
         .snapshots();
-    // Firestore's whereIn supports up to 10 values; 6 dates (one 6-day
-    // week) is always well within that.
-    final exceptionsThisWeek = FirebaseFirestore.instance
+    // FIX: this used to add .where('date', whereIn: dateKeys) on top of
+    // the classId equality filter — that combination needs a composite
+    // Firestore index that doesn't exist yet. A rejected query here never
+    // emits, and the StreamBuilder below only checked `!snapshot.hasData`
+    // — never `snapshot.hasError` — so the WHOLE grid would spin forever
+    // with no error shown. Same classId-only query as before (no new
+    // index required, and classId already narrows this to a handful of
+    // docs per class), filtered down to the selected week's dates
+    // CLIENT-SIDE in the merge step below instead.
+    final exceptionsForClass = FirebaseFirestore.instance
         .collection('timetable_exceptions')
         .where('classId', isEqualTo: widget.classId)
-        .where('date', whereIn: dateKeys)
         .snapshots();
 
     return Stream.multi((sink) {
@@ -850,6 +856,7 @@ class _GridBuilderState extends State<_GridBuilder> {
         final excBySlotId = <String, Map<String, dynamic>>{};
         for (final d in excDocs) {
           final data = d.data();
+          if (!dateKeys.contains(data['date'] as String? ?? '')) continue;
           excBySlotId[(data['slotId'] as String?) ?? d.id] = data;
         }
         final merged = weeklyDocs.map((d) {
@@ -870,7 +877,7 @@ class _GridBuilderState extends State<_GridBuilder> {
         weeklyDocs = snap.docs;
         emit();
       }, onError: sink.addError);
-      final s2 = exceptionsThisWeek.listen((snap) {
+      final s2 = exceptionsForClass.listen((snap) {
         excDocs = snap.docs;
         emit();
       }, onError: sink.addError);
@@ -899,6 +906,18 @@ class _GridBuilderState extends State<_GridBuilder> {
       stream: _buildStream(),
 
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Could not load this timetable: ${snapshot.error}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          );
+        }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }

@@ -343,6 +343,17 @@ class _FixtureMarketplaceScreenState extends State<FixtureMarketplaceScreen>
     final endTime = data['endTime'] as String? ?? '';
     final expiresAt = (data['expiresAt'] as Timestamp?)?.toDate();
 
+    // A fixture is for one specific calendar date, not a recurring
+    // weekly slot — "Monday" alone doesn't say which Monday, and these
+    // can now sit open for weeks (a temp profile's cover, for instance).
+    // Show the real date; fall back to just the day name for the rare
+    // legacy fixture with no explicit date.
+    final rawDate = data['date'] as String? ?? '';
+    final parsedDate = rawDate.isEmpty ? null : DateTime.tryParse(rawDate);
+    final dayLabel = parsedDate != null
+        ? '$day, ${DateFormat('MMM d, yyyy').format(parsedDate)}'
+        : day;
+
     final timeUntilExpiry = expiresAt?.difference(DateTime.now()).inMinutes ??
         0;
     final isExpiringSoon = timeUntilExpiry < 10;
@@ -367,7 +378,7 @@ class _FixtureMarketplaceScreenState extends State<FixtureMarketplaceScreen>
                       ),
                     ),
                     Text(
-                      '$day - Unit $unit',
+                      '$dayLabel - Unit $unit',
                       style: const TextStyle(
                         color: Colors.grey,
                         fontSize: 13,
@@ -521,8 +532,19 @@ class _FixtureMarketplaceScreenState extends State<FixtureMarketplaceScreen>
     final data = fixture.data() as Map;
     final className = data['className'] as String? ?? 'Unknown';
     final unit = data['unit']?.toString() ?? '';
+    final day = data['day'] as String? ?? '';
     final startTime = data['startTime'] as String? ?? '';
     final endTime = data['endTime'] as String? ?? '';
+
+    // This card previously showed only "Unit $unit" with no day or date
+    // at all — a teacher checking what they've committed to cover
+    // couldn't tell WHICH day they'd claimed, let alone which date.
+    final rawDate = data['date'] as String? ?? '';
+    final parsedDate = rawDate.isEmpty ? null : DateTime.tryParse(rawDate);
+    final dayLabel = parsedDate != null
+        ? '$day, ${DateFormat('MMM d, yyyy').format(parsedDate)}'
+        : day;
+    final subtitle = dayLabel.isEmpty ? 'Unit $unit' : '$dayLabel - Unit $unit';
 
     return GlassCard(
       child: Padding(
@@ -544,7 +566,7 @@ class _FixtureMarketplaceScreenState extends State<FixtureMarketplaceScreen>
                       ),
                     ),
                     Text(
-                      'Unit $unit',
+                      subtitle,
                       style: const TextStyle(
                         color: Colors.grey,
                         fontSize: 13,
