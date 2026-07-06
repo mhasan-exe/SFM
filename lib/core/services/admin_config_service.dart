@@ -242,6 +242,25 @@ class AdminConfigService {
     return settings?['allowFixtureMarketplace'] as bool? ?? false;
   }
 
+  /// FIX: `updateSystemSettings` has been saving this to Firestore all
+  /// along, but nothing anywhere ever read it back — the "Allow teacher
+  /// leave requests" toggle in Admin > Settings did nothing at all;
+  /// teachers could always submit leave requests regardless of it. Now
+  /// consulted by `LeaveService.submitLeave`.
+  Future<bool> getAllowTeacherLeaveRequests() async {
+    final settings = await getSystemSettings();
+    return settings?['allowTeacherLeaveRequests'] as bool? ?? true;
+  }
+
+  /// FIX: same story as [getAllowTeacherLeaveRequests] — "Break duty
+  /// reminders" was saved but never read; reminders fired regardless of
+  /// the toggle. Now consulted by
+  /// `NotificationService.runReminderSweepForTeacher`.
+  Future<bool> getBreakDutyRemindersEnabled() async {
+    final settings = await getSystemSettings();
+    return settings?['breakDutyRemindersEnabled'] as bool? ?? true;
+  }
+
   /// Live version of [getAllowFixtureMarketplace] for screens (like the main
   /// navigation shell) that need to react immediately if an admin flips the
   /// toggle while the app is open, instead of only picking it up next launch.

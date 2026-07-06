@@ -33,6 +33,16 @@ class LeaveService {
       throw Exception('End date cannot be before start date');
     }
 
+    // FIX: this setting was already being saved by the Settings page but
+    // nothing anywhere ever read it back — teachers could always submit
+    // leave requests no matter what the toggle said. Doesn't apply to
+    // adminMarkOnLeave below (an admin acting directly should always be
+    // able to record a leave, regardless of whether teacher self-service
+    // is currently switched off).
+    if (!await _adminConfig.getAllowTeacherLeaveRequests()) {
+      throw Exception('Leave requests are currently disabled by the admin.');
+    }
+
     // Admin-configurable cutoff:
     // - Reject same-day requests after cutoff time.
     // - Allow only startDate >= tomorrow when it is a same-day request.

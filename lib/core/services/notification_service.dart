@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:timezone/timezone.dart' as tz;
 import 'dart:io';
 
+import 'admin_config_service.dart';
 import 'web_notifier.dart';
 
 enum NotificationType {
@@ -39,8 +40,12 @@ class NotificationService {
 
   /// How many minutes before a unit starts to send a "coming up" reminder.
   /// Configurable from System Settings; defaults to 30 and 15 minutes,
-  /// matching the "periodic 15-30 minute reminders" requirement.
-  List<int> reminderOffsetsMinutes = const [30, 15];
+  /// matching the "periodic 15-30 minute reminders" requirement. Actually
+  /// loaded fresh from AdminConfigService.getReminderOffsetsMinutes() at
+  /// the start of each sweep (see runReminderSweepForTeacher) rather than
+  /// kept as a field — it used to be a hardcoded field default here that
+  /// nothing ever overwrote, which meant the admin-configured value was
+  /// silently ignored.
 
   Future<void> initialize() async {
     if (_initialized) return;
@@ -398,6 +403,17 @@ class NotificationService {
   // ---------------------------------------------------------------------
   Future<void> runReminderSweepForTeacher(String teacherId) async {
     try {
+      // FIX: this used to always use the hardcoded instance field default
+      // (`reminderOffsetsMinutes = const [30, 15]`) — the "Claim window" /
+      // reminder-offset settings saved by the admin were never actually
+      // loaded here at all, so changing them in Settings had zero effect
+      // on when reminders actually fired. Same story for "Break duty
+      // reminders": the toggle was saved but never checked before
+      // _sweepBreakDutyReminders ran unconditionally.
+      final offsets = await AdminConfigService().getReminderOffsetsMinutes();
+      final breakDutyRemindersEnabled =
+          await AdminConfigService().getBreakDutyRemindersEnabled();
+
       final now = DateTime.now();
       final dayNames = [
         'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'
@@ -468,7 +484,7 @@ class NotificationService {
         final start = _todayAt(startTime, now);
         if (start == null) continue;
 
-        for (final offset in reminderOffsetsMinutes) {
+        for (final offset in offsets) {
           final triggerAt = start.subtract(Duration(minutes: offset));
           // Fire once the trigger time has passed but only within a 90s
           // grace window so a sweep that runs every ~60s never misses it
@@ -499,7 +515,9 @@ class NotificationService {
         }
       }
 
-      await _sweepBreakDutyReminders(teacherId, today, dateKey, now);
+      if (breakDutyRemindersEnabled) {
+        await _sweepBreakDutyReminders(teacherId, today, dateKey, now, offsets);
+      }
     } catch (_) {
       // Background housekeeping — never let it surface to the user.
     }
@@ -510,6 +528,7 @@ class NotificationService {
     String today,
     String dateKey,
     DateTime now,
+    List<int> offsets,
   ) async {
     final dutySnap = await _firestore
         .collection('break_duties')
@@ -528,7 +547,7 @@ class NotificationService {
       final start = _todayAt(startTime, now);
       if (start == null) continue;
 
-      for (final offset in reminderOffsetsMinutes) {
+      for (final offset in offsets) {
         final triggerAt = start.subtract(Duration(minutes: offset));
         final secondsSinceTrigger = now.difference(triggerAt).inSeconds;
         if (secondsSinceTrigger < 0 || secondsSinceTrigger > 90) continue;
